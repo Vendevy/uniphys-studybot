@@ -1418,57 +1418,46 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             # don't crash the handler thread trying to write to a dead socket.
             return
 
+    def _serve_spa(self):
+        """Serve the single-page-app shell (static/index.html) for any
+        front-end route, so client-side routing and deep-link refresh work."""
+        index = config.ROOT / "static" / "index.html"
+        if not index.exists():
+            self.send_error(503, "SPA bundle missing. Run: npm install && npm run build")
+            return
+        try:
+            content = index.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
 
-        if path in ("/", "/index.html"):
-            subject_id = qs.get("subject", [None])[0]
-            if subject_id:
-                try:
-                    subject_id = int(subject_id)
-                except ValueError:
-                    subject_id = None
-            html = _build_html(subject_id)
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(html.encode())
-        elif path == "/study":
-            html = STUDY_HTML.replace("{{DAILY_NEW}}", str(config.DAILY_NEW)).replace("{{DAILY_RECALL}}", str(config.DAILY_RECALL))
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(html.encode())
-        elif path == "/notebook":
-            self._handle_notebook(qs)
-        elif path == "/learn":
-            self._handle_learn(qs)
-        elif path == "/formulas":
-            self._handle_formulas(qs)
+        if path == "/api/dashboard":
+            self._handle_dashboard_api(qs)
+        elif path == "/api/notebook":
+            self._handle_notebook_api(qs)
+        elif path == "/api/roadmap":
+            self._handle_roadmap_api(qs)
+        elif path == "/api/review":
+            self._handle_review_api(qs)
         elif path == "/api/formulas":
             self._handle_formulas_api(qs)
-        elif path == "/derive":
-            self._handle_derive_page(qs)
         elif path == "/api/derive/start":
             self._handle_derive_start(qs)
-        elif path == "/drill":
-            self._handle_drill_page(qs)
         elif path == "/api/drill/start":
             self._handle_drill_start(qs)
-        elif path == "/roadmap":
-            self._handle_roadmap(qs)
         elif path == "/api/search":
             self._handle_search(qs)
-        elif path == "/review":
-            self._handle_review(qs)
-        elif path == "/settings":
-            self._handle_settings_page()
         elif path == "/api/settings":
             self._handle_settings_get()
-        elif path == "/export":
-            self._handle_export_page(qs)
         elif path == "/export/db":
             self._handle_export_db()
         elif path == "/export/notes":
@@ -1522,8 +1511,10 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self._handle_topic_detail(topic_id)
         elif path == "/paper-pdf":
             self._handle_paper_pdf(qs)
-        else:
+        elif path.startswith("/api/"):
             self.send_error(404)
+        else:
+            self._serve_spa()
 
     def do_POST(self):
         path = urlparse(self.path).path
@@ -3347,11 +3338,14 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
                 rows = conn.execute(
                     """
                     SELECT f.id, f.topic_id, f.name, f.latex, f.vars_json,
-                           t.title AS topic_title
+                           t.title AS topic_title,
+                           pg.title AS group_title, pm.code AS module_code
                     FROM formulas f
                     JOIN topics t ON t.id = f.topic_id
+                    LEFT JOIN topics pg ON pg.id = t.parent_id
+                    LEFT JOIN topics pm ON pm.id = pg.parent_id
                     WHERE t.subject_id = ?
-                    ORDER BY t.code, f.id
+                    ORDER BY pm.code, t.code, f.id
                     """,
                     (subject_id,),
                 ).fetchall()
@@ -3365,11 +3359,304 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
                     "id": r["id"],
                     "topic_id": r["topic_id"],
                     "topic_title": r["topic_title"],
+                    "module": r["module_code"] or r["group_title"] or "Other",
                     "name": r["name"],
                     "latex": r["latex"],
                     "vars": vars_obj,
+                    "symbols": " ".join(vars_obj.keys()) if isinstance(vars_obj, dict) else "",
                 })
             self._send_json({"ok": True, "formulas": out})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    # ---------- SPA data endpoints (JSON for the React front end) ----------
+
+    def _resolve_subject_qs(self, qs: dict) -> int | None:
+        requested = qs.get("subject", [None])[0] or qs.get("subject_id", [None])[0]
+        try:
+            requested = int(requested) if requested else None
+        except ValueError:
+            requested = None
+        return self._resolve_subject_id(requested)
+
+    def _handle_dashboard_api(self, qs: dict):
+        """Overall mastery, stat strip, accuracy trend, module coverage, recent attempts."""
+        try:
+            subject_id = self._resolve_subject_qs(qs)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject"})
+                return
+            with connect() as conn:
+                stats = _get_subject_stats(conn, subject_id)
+                tree = _get_topic_tree(conn, subject_id)
+                recent_rows = _get_recent_attempts(conn, subject_id, 15)
+                papers = conn.execute(
+                    "SELECT COUNT(*) AS n FROM papers WHERE subject_id = ?", (subject_id,)
+                ).fetchone()["n"]
+                trend_rows = conn.execute(
+                    """
+                    SELECT a.marks_awarded, a.total_marks
+                    FROM attempts a JOIN questions q ON q.id = a.question_id
+                    WHERE q.subject_id = ? AND a.total_marks > 0
+                    ORDER BY a.answered_at ASC
+                    """,
+                    (subject_id,),
+                ).fetchall()
+
+            def leaves_of(node):
+                if not node.get("children"):
+                    return [node]
+                out = []
+                for c in node["children"]:
+                    out.extend(leaves_of(c))
+                return out
+
+            def leaf_dict(n):
+                refs = _parse_textbook_refs(n.get("content"))
+                return {
+                    "id": n["id"],
+                    "code": n.get("code"),
+                    "title": n["title"],
+                    "score": round(n.get("score", 0.0) or 0.0, 4),
+                    "mode": refs.get("mode") or "computational",
+                }
+
+            modules = []
+            for mod in tree:
+                groups, direct = [], []
+                for child in mod.get("children", []):
+                    if child.get("children"):
+                        groups.append({"title": child["title"], "leaves": [leaf_dict(l) for l in leaves_of(child)]})
+                    else:
+                        direct.append(leaf_dict(child))
+                if direct:
+                    groups.append({"title": "Topics", "leaves": direct})
+                modules.append({
+                    "id": mod["id"], "code": mod.get("code"), "title": mod["title"],
+                    "avg": round(_compute_group_avg(mod), 4), "groups": groups,
+                })
+
+            recent = []
+            for r in recent_rows:
+                total = r["total_marks"] or 0
+                marks = r["marks_awarded"] or 0
+                ratio = (marks / total) if total else 0
+                result = "CORRECT" if ratio >= 0.8 else "PARTIAL" if ratio > 0 else "INCORRECT"
+                topic = (r["topics"] or "").split(" | ")[0] if r["topics"] else "—"
+                src = r["source"] or ""
+                if r["qnum"]:
+                    src = (src + " " + str(r["qnum"])).strip()
+                recent.append({
+                    "result": result, "marks": marks, "total": total, "topic": topic,
+                    "source": src or "Generated", "time": _format_time(r["time_spent_seconds"]),
+                    "date": (r["answered_at"] or "")[:10], "question": r["question_text"] or "",
+                    "answer": r["user_answer"] or "", "feedback": r["feedback"] or "",
+                    "sm2": _sm2_label(r["sm2_grade"]) if r["sm2_grade"] is not None else "",
+                    "tags": [],
+                })
+
+            trend = []
+            if trend_rows:
+                cum_m = cum_t = 0
+                series = []
+                for tr in trend_rows:
+                    cum_m += tr["marks_awarded"] or 0
+                    cum_t += tr["total_marks"] or 0
+                    series.append(round(100 * cum_m / cum_t, 1) if cum_t else 0)
+                n = len(series)
+                if n <= 14:
+                    trend = series
+                else:
+                    step = n / 14.0
+                    trend = [series[min(int(i * step), n - 1)] for i in range(14)]
+
+            self._send_json({
+                "ok": True,
+                "overall_pct": round(stats["avg_mastery_pct"]),
+                "spec_points": stats["leaf_total"],
+                "attempted": stats["attempted"],
+                "questions_answered": stats["attempt_count"],
+                "accuracy": round(stats["accuracy"]),
+                "past_papers": papers,
+                "trend": trend,
+                "modules": modules,
+                "recent": recent,
+            })
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_notebook_api(self, qs: dict):
+        """Consolidation notes grouped by topic."""
+        try:
+            subject_id = self._resolve_subject_qs(qs)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject"})
+                return
+            from . import notebook_html
+            with connect() as conn:
+                entries = notebook_html.fetch_entries(conn, subject_id)
+            groups, order = {}, []
+            for e in entries:
+                code = e.get("first_topic_code") or "—"
+                title = e.get("first_topic_title") or "Other"
+                key = (code, title)
+                if key not in groups:
+                    groups[key] = {"code": code, "title": title, "notes": []}
+                    order.append(key)
+                misc = []
+                raw = e.get("misconceptions")
+                if raw:
+                    try:
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, list):
+                            misc = [str(m) for m in parsed]
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+                src = e.get("source") or ""
+                if e.get("qnum"):
+                    src = (src + " " + str(e["qnum"])).strip()
+                groups[key]["notes"].append({
+                    "marks": e.get("marks_awarded"), "total": e.get("total_marks"),
+                    "source": src, "date": (e.get("answered_at") or "")[:10],
+                    "question": (e.get("qtext") or "").strip(),
+                    "body": e.get("consolidation") or "", "misconceptions": misc,
+                })
+            self._send_json({"ok": True, "groups": [groups[k] for k in order]})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_roadmap_api(self, qs: dict):
+        """Module ribbons (weakest-first, with leaves), weakest topics, recall queue, practice counts."""
+        try:
+            from datetime import date, timedelta
+            subject_id = self._resolve_subject_qs(qs)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject"})
+                return
+            with connect() as conn:
+                module_rows = conn.execute(
+                    "SELECT id, code, title FROM topics WHERE subject_id = ? AND depth = 0 ORDER BY code",
+                    (subject_id,),
+                ).fetchall()
+                leaf_rows = conn.execute(
+                    """
+                    SELECT t.id, t.title, t.code, t.parent_id,
+                           m.score AS score, m.next_review,
+                           pg.parent_id AS module_id
+                    FROM topics t
+                    LEFT JOIN mastery m ON m.topic_id = t.id
+                    LEFT JOIN topics pg ON pg.id = t.parent_id
+                    WHERE t.subject_id = ? AND t.depth = 2
+                    """,
+                    (subject_id,),
+                ).fetchall()
+
+            module_titles = {m["id"]: m["code"] + (" — " + m["title"].split(" — ")[-1] if " — " in m["title"] else "") for m in module_rows}
+            mod_stats = {m["id"]: {"id": m["id"], "code": m["code"], "name": module_titles[m["id"]],
+                                   "mastered": 0, "in_progress": 0, "not_started": 0, "total": 0,
+                                   "scores": [], "leaves": []} for m in module_rows}
+            for r in leaf_rows:
+                mid = r["module_id"]
+                if mid not in mod_stats:
+                    continue
+                s = float(r["score"] or 0.0)
+                st = mod_stats[mid]
+                st["total"] += 1
+                st["scores"].append(s)
+                if s >= 0.7:
+                    st["mastered"] += 1
+                elif s > 0:
+                    st["in_progress"] += 1
+                else:
+                    st["not_started"] += 1
+                st["leaves"].append({"topic_id": r["id"], "title": r["title"], "code": r["code"], "score": round(s, 4)})
+
+            modules = []
+            for st in mod_stats.values():
+                avg = (sum(st["scores"]) / len(st["scores"])) if st["scores"] else 0.0
+                st["leaves"].sort(key=lambda l: l["score"])
+                modules.append({
+                    "id": st["id"], "code": st["code"], "name": st["name"],
+                    "mastered": st["mastered"], "in_progress": st["in_progress"],
+                    "not_started": st["not_started"], "total": st["total"],
+                    "mastery_pct": round(avg * 100, 1), "leaves": st["leaves"],
+                })
+            modules.sort(key=lambda m: m["mastery_pct"])
+
+            weakest = [
+                {"topic_id": r["id"], "title": r["title"], "mastery_pct": round((r["score"] or 0) * 100, 1),
+                 "module": module_titles.get(r["module_id"], "")}
+                for r in sorted([r for r in leaf_rows if (r["score"] or 0) > 0], key=lambda r: r["score"] or 0)[:5]
+            ]
+
+            today = date.today()
+            in_seven = today + timedelta(days=7)
+            review_groups = {"overdue": [], "today": [], "this_week": []}
+            for r in leaf_rows:
+                nr = r["next_review"]
+                if not nr:
+                    continue
+                try:
+                    nr_date = date.fromisoformat((nr or "").split("T")[0])
+                except ValueError:
+                    continue
+                item = {"topic_id": r["id"], "title": r["title"], "next_review": nr_date.isoformat()}
+                if nr_date < today:
+                    review_groups["overdue"].append(item)
+                elif nr_date == today:
+                    review_groups["today"].append(item)
+                elif nr_date <= in_seven:
+                    review_groups["this_week"].append(item)
+            for k in review_groups:
+                review_groups[k].sort(key=lambda x: x["next_review"])
+
+            from . import practice as _practice
+            practice_counts = _practice.counts_by_kind(subject_id)
+            self._send_json({"ok": True, "modules": modules, "weakest": weakest,
+                             "review_groups": review_groups, "practice_counts": practice_counts})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_review_api(self, qs: dict):
+        """Topic recall queue (overdue/today/this-week) + due practice items."""
+        try:
+            from datetime import date, timedelta
+            subject_id = self._resolve_subject_qs(qs)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject"})
+                return
+            with connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT t.id AS topic_id, t.title, m.next_review, m.ease, m.interval_days
+                    FROM mastery m JOIN topics t ON t.id = m.topic_id
+                    WHERE t.subject_id = ? AND m.next_review IS NOT NULL
+                    """,
+                    (subject_id,),
+                ).fetchall()
+            today = date.today()
+            in_seven = today + timedelta(days=7)
+            due = {"overdue": [], "today": [], "this_week": []}
+            for r in rows:
+                try:
+                    nr = date.fromisoformat((r["next_review"] or "").split("T")[0])
+                except ValueError:
+                    continue
+                item = {"topic_id": r["topic_id"], "title": r["title"], "next_review": nr.isoformat(),
+                        "ease": r["ease"] or 2.5, "interval_days": r["interval_days"] or 0}
+                if nr < today:
+                    due["overdue"].append(item)
+                elif nr == today:
+                    due["today"].append(item)
+                elif nr <= in_seven:
+                    due["this_week"].append(item)
+            for k in due:
+                due[k].sort(key=lambda x: x["next_review"])
+            from . import practice as _practice
+            practice_due = _practice.due_items(subject_id, limit=40)
+            for it in practice_due:
+                it.pop("payload_json", None)
+            self._send_json({"ok": True, "due": due, "practice_due": practice_due})
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
 
@@ -3787,6 +4074,10 @@ def start_server(port: int = PORT):
     # init_db is idempotent (CREATE TABLE IF NOT EXISTS) and runs migrate() at the end,
     # so new tables/columns land for existing databases on dashboard launch.
     init_db()
+    bundle = config.ROOT / "static" / "app.js"
+    if not bundle.exists():
+        print("\n⚠  Front-end bundle missing (static/app.js).")
+        print("   Build it once with:  npm install && npm run build\n")
     server = ThreadingHTTPServer(("127.0.0.1", port), DashboardHandler)
     server.daemon_threads = True
     print(f"UniPhys Dashboard running at http://localhost:{port}")

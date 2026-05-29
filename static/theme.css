@@ -1,0 +1,178 @@
+/* ============================================================
+   PhysicsBot — THEME TOKENS for three directions.
+   Direction is set via [data-dir] on the app root.
+     · journal    — warm light editorial (default)
+     · blueprint  — deep drafting navy, technical cyan
+     · nocturne   — warm dark editorial, gold accent
+   ============================================================ */
+
+:root {
+  --r: 14px;
+  --r-sm: 9px;
+  --maxw: 1180px;
+  --ease: cubic-bezier(.22,.61,.36,1);
+}
+
+/* ----------------------------------------------------------------
+   1 · JOURNAL — a typeset physics publication, in warm paper.
+   Ink on ivory, serif display + equations, vermilion accent.
+---------------------------------------------------------------- */
+[data-dir="journal"] {
+  --bg:        #f4efe4;
+  --bg2:       #ece4d4;
+  --panel:     #fbf8f0;
+  --panel-2:   #f1ebdd;
+  --border:    rgba(40,34,24,.16);
+  --border-strong: rgba(40,34,24,.42);
+  --ink:       #211d16;
+  --ink-2:     #5c5446;
+  --ink-3:     #8c8273;
+  --ink-4:     #b3a994;
+  --accent:    #d4361f;
+  --accent-2:  #b02a16;
+  --accent-soft: rgba(212,54,31,.1);
+  --accent-ink:  #ffffff;
+  --amber:     #c08a1e;
+  --good:      #2f7d4f;
+  --warn:      #b9831a;
+  --bad:       #c0392b;
+  --idle:      #cfc6b4;
+  --mode-comp: #b0451f;
+  --mode-conc: #7a4ca8;
+  --mode-code: #2f6f86;
+  --grid:      rgba(40,34,24,.05);
+  --glow:      none;
+  --font-ui:   'IBM Plex Sans', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --font-display: 'Newsreader', Georgia, serif;
+  --display-spacing: -0.01em;
+  --display-weight: 500;
+}
+[data-dir="journal"] body { background: var(--bg); }
+[data-dir="journal"] .app-root {
+  background-color: var(--bg);
+  background-image:
+    repeating-linear-gradient(0deg, transparent, transparent 31px, var(--grid) 31px, var(--grid) 32px);
+}
+
+/* ----------------------------------------------------------------
+   2 · BLUEPRINT — physics as engineering drawing (refined).
+   Deeper drafting navy, crisper cyan, stronger construction grid.
+---------------------------------------------------------------- */
+[data-dir="blueprint"] {
+  --bg:        #091a30;
+  --bg2:       #0d2240;
+  --panel:     rgba(130,200,255,.04);
+  --panel-2:   rgba(130,200,255,.08);
+  --border:    rgba(130,200,255,.2);
+  --border-strong: rgba(130,200,255,.44);
+  --ink:       #eaf3ff;
+  --ink-2:     #a6c6e6;
+  --ink-3:     #6b8db0;
+  --ink-4:     #46658a;
+  --accent:    #54c8ff;
+  --accent-2:  #9ae0ff;
+  --accent-soft: rgba(84,200,255,.14);
+  --accent-ink:  #04243a;
+  --amber:     #ffd166;
+  --good:      #4fe0b6;
+  --warn:      #ffd166;
+  --bad:       #ff7d8c;
+  --idle:      #29486a;
+  --mode-comp: #54c8ff;
+  --mode-conc: #b9a0ff;
+  --mode-code: #5af0d8;
+  --grid:      rgba(130,200,255,.06);
+  --grid-major:rgba(130,200,255,.12);
+  --glow:      none;
+  --font-ui:   'Space Grotesk', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --font-display: 'Space Grotesk', system-ui, sans-serif;
+  --display-spacing: -0.02em;
+  --display-weight: 600;
+}
+[data-dir="blueprint"] body { background: var(--bg); }
+[data-dir="blueprint"] .app-root {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px),
+    linear-gradient(var(--grid-major) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-major) 1px, transparent 1px);
+  background-size: 30px 30px, 30px 30px, 150px 150px, 150px 150px;
+}
+
+/* ----------------------------------------------------------------
+   3 · NOCTURNE — the dark sibling of Journal.
+   Warm ink-black, parchment text, gold accent, serif display.
+---------------------------------------------------------------- */
+[data-dir="nocturne"] {
+  --bg:        #141210;
+  --bg2:       #1d1a15;
+  --panel:     rgba(233,213,170,.035);
+  --panel-2:   rgba(233,213,170,.075);
+  --border:    rgba(233,213,170,.16);
+  --border-strong: rgba(233,213,170,.36);
+  --ink:       #f1eadb;
+  --ink-2:     #b6ab93;
+  --ink-3:     #837962;
+  --ink-4:     #574e3e;
+  --accent:    #e0a93f;
+  --accent-2:  #f3ca77;
+  --accent-soft: rgba(224,169,63,.13);
+  --accent-ink:  #231a08;
+  --amber:     #e0a93f;
+  --good:      #74c98c;
+  --warn:      #e0a93f;
+  --bad:       #e8736b;
+  --idle:      #3a3326;
+  --mode-comp: #e0a93f;
+  --mode-conc: #c8a2ff;
+  --mode-code: #6cc5c0;
+  --grid:      rgba(233,213,170,.045);
+  --glow:      0 0 16px rgba(224,169,63,.26);
+  --font-ui:   'IBM Plex Sans', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --font-display: 'Newsreader', Georgia, serif;
+  --display-spacing: -0.01em;
+  --display-weight: 500;
+}
+[data-dir="nocturne"] body { background: var(--bg); }
+[data-dir="nocturne"] .app-root {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(120% 80% at 50% -10%, rgba(224,169,63,.06), transparent 60%),
+    repeating-linear-gradient(0deg, transparent, transparent 31px, var(--grid) 31px, var(--grid) 32px);
+}
+
+/* ============================================================
+   SIGNATURE DECORATIONS (per-direction flourishes)
+   ============================================================ */
+
+/* — JOURNAL: serif numerals, ruled section heads — */
+[data-dir="journal"] .big-number,
+[data-dir="journal"] .display { font-family: var(--font-display); }
+[data-dir="journal"] .panel { box-shadow: 0 1px 0 rgba(40,34,24,.04); }
+
+/* — BLUEPRINT: dashed construction-line inset on signature panels — */
+[data-dir="blueprint"] .panel.signature { position: relative; }
+[data-dir="blueprint"] .panel.signature::before {
+  content: ""; position: absolute; inset: 7px;
+  border: 1px dashed var(--border); pointer-events: none; border-radius: 4px; opacity: .5;
+}
+
+/* — NOCTURNE: serif numerals + soft gold glow + top hairline rule — */
+[data-dir="nocturne"] .big-number,
+[data-dir="nocturne"] .display { font-family: var(--font-display); }
+[data-dir="nocturne"] .accent-glow,
+[data-dir="nocturne"] .big-number { text-shadow: var(--glow); }
+[data-dir="nocturne"] .panel.signature { position: relative; }
+[data-dir="nocturne"] .panel.signature::before {
+  content: ""; position: absolute; top: -1px; left: 18px; right: 18px; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent); opacity: .5;
+}
+
+/* KaTeX inherits text color; nudge size in panels */
+.katex { font-size: 1.04em; }
+[data-dir="journal"] .eq-hero .katex,
+[data-dir="nocturne"] .eq-hero .katex { font-size: 1.5em; }

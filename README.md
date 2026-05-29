@@ -9,7 +9,14 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env   # fill in API keys
 python -m studybot init
+
+# Front-end: the web UI is a React single-page app (bundled with esbuild).
+# Needs Node 18+. Build it once (re-run after editing anything under web/src/):
+npm install
+npm run build
 ```
+
+`./dashboard.sh` builds the bundle automatically the first time if `static/app.js` is missing, so the `npm` steps are optional if you launch via that script.
 
 **API keys** (set in `.env`):
 - **Anthropic** — `ANTHROPIC_API_KEY` — generates new practice questions and grades your answers.
@@ -76,7 +83,9 @@ Shell shortcuts (each one cd's into the project, activates `.venv`, and runs the
 
 Open `http://localhost:5070` after `dashboard.sh`.
 
-The header carries the full nav set: **Dashboard**, **Study**, **Notebook**, **Learn**, **Formulas**, **Roadmap**, **Review**, **Settings**, **Export**, plus a subject selector. A yellow **Resume** button appears whenever an unfinished study session exists for the current subject. **Ctrl+K** opens a global search palette from any tab (topics, lessons, formulas, notes, questions, PDFs).
+The UI is a **React single-page app** (in `web/src/`, bundled to `static/app.js`) served by the Python `http.server`; all data flows over JSON/SSE `/api/*` endpoints, so the real LLM/SymPy/SQLite backend is unchanged. It ships in **three switchable visual directions** via a top-right switch — **Journal** (warm light editorial, default), **Blueprint** (drafting navy + cyan), **Nocturne** (warm dark, gold) — all driven by CSS custom properties in `static/theme.css`; the choice persists in `localStorage`.
+
+The top bar carries the nav: **Dashboard**, **Study**, **Learn**, **Formulas**, **Notebook**, **Roadmap**, plus a gear → **Settings**. **⌘K / Ctrl+K** opens a global search palette from any screen (topics, lessons, formulas, notes, questions, PDFs). Routing is URL-backed (deep-links and refresh work). Active practice (Derivation Trainer, sanity/misconception drills, Review &amp; consolidate) opens as overlays above any screen.
 
 ### Dashboard
 Overall mastery %, per-topic mastery tree (paper → module → topic-group → leaf, mastery-coloured), and a recent-attempts list (expandable to see your answer + grader feedback). Each attempt row shows the elapsed time alongside the date.
