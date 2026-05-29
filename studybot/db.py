@@ -7,10 +7,15 @@ CREATE TABLE IF NOT EXISTS subjects (
     id INTEGER PRIMARY KEY,
     name TEXT UNIQUE NOT NULL,
     board TEXT NOT NULL,
-    spec_pdf TEXT NOT NULL,
+    spec_pdf TEXT,
     spec_file_id TEXT
 );
 
+-- OFF-LIMITS: do NOT ingest entries from the spec's "Mathematical Notation"
+-- appendix (Appendix 2 / section titled "Notation") into this table.
+-- Those appendix entries share the same N.M numbering as real topic codes
+-- and caused 110 symbol definitions (Σ, nCr, ℕ, dy/dx, …) to appear as
+-- selectable topics. Only ingest content from the numbered topic sections.
 CREATE TABLE IF NOT EXISTS topics (
     id INTEGER PRIMARY KEY,
     subject_id INTEGER NOT NULL REFERENCES subjects(id),
@@ -19,6 +24,7 @@ CREATE TABLE IF NOT EXISTS topics (
     parent_id INTEGER REFERENCES topics(id),
     depth INTEGER NOT NULL,
     content TEXT,
+    learned INTEGER NOT NULL DEFAULT 0,
     UNIQUE(subject_id, code)
 );
 CREATE INDEX IF NOT EXISTS idx_topics_subject ON topics(subject_id);
@@ -47,6 +53,9 @@ CREATE TABLE IF NOT EXISTS questions (
     markscheme TEXT,
     figure TEXT,                     -- optional Chart.js JSON for generated questions
     scenario TEXT,                   -- short kebab-case tag describing the physical scenario (generated questions)
+    mode TEXT,                       -- 'computational', 'conceptual', or 'code' (generated questions)
+    misconceptions TEXT,             -- JSON array of common misconception bullets (generated questions)
+    answer_expr TEXT,                -- canonical final answer (symbolic/numeric) for SymPy checking
     flagged INTEGER NOT NULL DEFAULT 0,
     flag_reason TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -80,7 +89,8 @@ CREATE TABLE IF NOT EXISTS attempts (
     total_marks INTEGER NOT NULL,
     sm2_grade INTEGER NOT NULL,             -- 0..5
     feedback TEXT,
-    time_spent_seconds INTEGER              -- wall-clock from question shown to submit
+    time_spent_seconds INTEGER,             -- wall-clock from question shown to submit
+    error_tags TEXT                         -- comma-separated tags from grading
 );
 CREATE INDEX IF NOT EXISTS idx_attempts_question ON attempts(question_id);
 
@@ -108,14 +118,101 @@ CREATE TABLE IF NOT EXISTS files_cache (
     file_id TEXT NOT NULL,
     uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS pdfs (
+    id INTEGER PRIMARY KEY,
+    subject_id INTEGER NOT NULL REFERENCES subjects(id),
+    filename TEXT NOT NULL,
+    filepath TEXT NOT NULL,
+    size INTEGER,
+    uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_page INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS lessons (
+    topic_id INTEGER PRIMARY KEY REFERENCES topics(id) ON DELETE CASCADE,
+    concept_md TEXT,
+    equations_json TEXT,
+    worked_examples_md TEXT,
+    pitfalls_md TEXT,
+    intuition_md TEXT,
+    generated_at TEXT,
+    model TEXT
+);
+
+CREATE TABLE IF NOT EXISTS formulas (
+    id INTEGER PRIMARY KEY,
+    topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    latex TEXT NOT NULL,
+    vars_json TEXT,
+    UNIQUE(topic_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_formulas_topic ON formulas(topic_id);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- Active-practice items: derivation walkthroughs, misconception cards, sanity checks.
+-- One row = one practiseable artefact, generated-and-cached like lessons.
+CREATE TABLE IF NOT EXISTS practice_items (
+    id INTEGER PRIMARY KEY,
+    topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    formula_id INTEGER REFERENCES formulas(id) ON DELETE CASCADE,  -- null for misconception cards
+    kind TEXT NOT NULL,             -- 'derivation' | 'misconception' | 'sanity_check'
+    prompt_md TEXT,                 -- what the student sees first
+    payload_json TEXT,              -- kind-specific: derivation steps / correction / expected reasoning
+    source_question_id INTEGER REFERENCES questions(id),  -- for misconception cards
+    generated_at TEXT,
+    model TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_practice_topic ON practice_items(topic_id);
+CREATE INDEX IF NOT EXISTS idx_practice_kind ON practice_items(kind);
+-- Dedup key: one item per (kind, formula, source question). COALESCE so NULL
+-- formula_id / source_question_id collapse to a sentinel (SQLite treats raw NULLs
+-- as distinct, which would otherwise defeat the uniqueness).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_practice_item_key
+    ON practice_items(kind, COALESCE(formula_id, -1), COALESCE(source_question_id, -1));
+
+CREATE TABLE IF NOT EXISTS practice_attempts (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES practice_items(id) ON DELETE CASCADE,
+    answered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    user_answer TEXT,
+    score REAL,                     -- 0..1 (fraction of steps correct / reasoning quality)
+    sm2_grade INTEGER NOT NULL,     -- 0..5
+    hints_used INTEGER NOT NULL DEFAULT 0,
+    feedback TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_practice_attempts_item ON practice_attempts(item_id);
+
+-- SM-2 schedule per practice item (mirrors `mastery`, but practice-item-keyed
+-- so derivation/drill recall is tracked independently of question-driven mastery).
+CREATE TABLE IF NOT EXISTS practice_schedule (
+    item_id INTEGER PRIMARY KEY REFERENCES practice_items(id) ON DELETE CASCADE,
+    score REAL NOT NULL DEFAULT 0.0,        -- 0..1 EMA of grade/5
+    ease REAL NOT NULL DEFAULT 2.5,
+    interval_days INTEGER NOT NULL DEFAULT 0,
+    repetitions INTEGER NOT NULL DEFAULT 0,
+    last_reviewed TEXT,
+    next_review TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_practice_schedule_due ON practice_schedule(next_review);
 """
 
 
 def connect() -> sqlite3.Connection:
     DATA_DIR.mkdir(exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    # timeout: block (don't raise) while another thread holds a write lock.
+    conn = sqlite3.connect(DB_PATH, timeout=5.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # WAL lets readers and a writer coexist — the dashboard is a ThreadingHTTPServer,
+    # so concurrent requests share this DB. busy_timeout backs up the connect timeout.
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA busy_timeout = 5000")
     return conn
 
 
@@ -126,30 +223,25 @@ def init_db() -> None:
 
 
 def migrate() -> None:
-    """Idempotent column additions for already-created databases."""
     with connect() as conn:
-        sq_cols = {r["name"] for r in conn.execute("PRAGMA table_info(session_questions)").fetchall()}
-        if "consolidation" not in sq_cols:
-            conn.execute("ALTER TABLE session_questions ADD COLUMN consolidation TEXT")
-        q_cols = {r["name"] for r in conn.execute("PRAGMA table_info(questions)").fetchall()}
-        if "flagged" not in q_cols:
-            conn.execute("ALTER TABLE questions ADD COLUMN flagged INTEGER NOT NULL DEFAULT 0")
-        if "flag_reason" not in q_cols:
-            conn.execute("ALTER TABLE questions ADD COLUMN flag_reason TEXT")
-        if "figure" not in q_cols:
-            conn.execute("ALTER TABLE questions ADD COLUMN figure TEXT")
-        if "scenario" not in q_cols:
-            conn.execute("ALTER TABLE questions ADD COLUMN scenario TEXT")
-        a_cols = {r["name"] for r in conn.execute("PRAGMA table_info(attempts)").fetchall()}
-        if "time_spent_seconds" not in a_cols:
-            conn.execute("ALTER TABLE attempts ADD COLUMN time_spent_seconds INTEGER")
-        if "error_tags" not in a_cols:
+        topic_cols = {c["name"] for c in conn.execute("PRAGMA table_info(topics)").fetchall()}
+        if "learned" not in topic_cols:
+            conn.execute("ALTER TABLE topics ADD COLUMN learned INTEGER NOT NULL DEFAULT 0")
+
+        pdf_cols = {c["name"] for c in conn.execute("PRAGMA table_info(pdfs)").fetchall()}
+        if pdf_cols and "last_page" not in pdf_cols:
+            conn.execute("ALTER TABLE pdfs ADD COLUMN last_page INTEGER NOT NULL DEFAULT 1")
+
+        question_cols = {c["name"] for c in conn.execute("PRAGMA table_info(questions)").fetchall()}
+        if question_cols and "answer_expr" not in question_cols:
+            # Canonical final answer (symbolic/numeric) for deterministic SymPy checking.
+            conn.execute("ALTER TABLE questions ADD COLUMN answer_expr TEXT")
+
+        attempt_cols = {c["name"] for c in conn.execute("PRAGMA table_info(attempts)").fetchall()}
+        if attempt_cols and "error_tags" not in attempt_cols:
+            # record_attempt writes error_tags; older schemas created the table without it.
             conn.execute("ALTER TABLE attempts ADD COLUMN error_tags TEXT")
-        s_cols = {r["name"] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
-        if "mode" not in s_cols:
-            conn.execute("ALTER TABLE sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'daily'")
-        if "paper_id" not in s_cols:
-            conn.execute("ALTER TABLE sessions ADD COLUMN paper_id INTEGER REFERENCES papers(id)")
+
         conn.commit()
 
 
@@ -170,7 +262,7 @@ def get_subject(conn: sqlite3.Connection, name: str):
     return conn.execute("SELECT * FROM subjects WHERE name = ?", (name,)).fetchone()
 
 
-def upsert_subject(conn: sqlite3.Connection, name: str, board: str, spec_pdf: str) -> int:
+def upsert_subject(conn: sqlite3.Connection, name: str, board: str, spec_pdf: str | None = None) -> int:
     cur = conn.execute(
         "INSERT INTO subjects(name, board, spec_pdf) VALUES(?,?,?) "
         "ON CONFLICT(name) DO UPDATE SET board=excluded.board, spec_pdf=excluded.spec_pdf "

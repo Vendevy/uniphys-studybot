@@ -1,6 +1,6 @@
 # PhysicsBot
 
-A-Level study system: spec → topic tree → tagged question bank → daily sessions with SM-2 spaced repetition. CLI and a local web dashboard with a full study/grading UI.
+A self-contained physics study environment: spec → topic tree → tagged question bank → daily sessions with SM-2 spaced repetition → on-demand LLM lessons. CLI plus a local web dashboard with study/grading, a 3-pane Learn tab, formula sheet, roadmap, review queue, settings, export, and Ctrl+K global search. Plus active-practice tools that make you *do* the physics: a step-by-step **Derivation Trainer**, **misconception** and **sanity-check** drills (both spaced-repeated), and deterministic **SymPy** answer-checking.
 
 ## Setup
 
@@ -15,6 +15,10 @@ python -m studybot init
 - **Anthropic** — `ANTHROPIC_API_KEY` — generates new practice questions and grades your answers.
 - **Gemini** (optional) — `GEMINI_API_KEY` — used for cheap PDF extraction of the spec and past-paper question banks. https://aistudio.google.com/app/apikey
 - **DeepSeek** (optional) — `DEEPSEEK_API_KEY` — alternative generation provider; set `GEN_PROVIDER=deepseek` to use.
+
+**Claude CLI (subscription, no API key)** — features added later (Learn-tab lesson generation, the Derivation Trainer, the drills, Feynman audit) route through `~/.local/bin/claude -p` so they consume your subscription bucket instead of API credits. Set `gen_provider=claude_cli` and `gen_model=claude-sonnet-4-6` (or `claude-haiku-4-5-20251001` for cheaper) in `/settings`.
+
+**No extra keys for the active-practice tools** — symbolic answer-checking runs locally via **SymPy** (installed by `pip install -r requirements.txt`). Drill/derivation *content* generation reuses whichever provider is configured above (Claude CLI by default).
 
 ## Bring your own past papers
 
@@ -56,7 +60,7 @@ python -m studybot study physics
 python -m studybot progress physics
 
 # 5. Web dashboard + study UI
-python -m studybot dashboard          # http://localhost:5050
+python -m studybot dashboard          # http://localhost:5070
 python -m studybot dashboard --port 8080
 ```
 
@@ -70,9 +74,9 @@ Shell shortcuts (each one cd's into the project, activates `.venv`, and runs the
 
 ## Web dashboard
 
-Open `http://localhost:5050` after `dashboard.sh`.
+Open `http://localhost:5070` after `dashboard.sh`.
 
-The header has three navigation buttons: **Dashboard**, **Study**, **Notebook**, plus a subject selector. A yellow **Resume** button appears whenever an unfinished study session exists for the current subject.
+The header carries the full nav set: **Dashboard**, **Study**, **Notebook**, **Learn**, **Formulas**, **Roadmap**, **Review**, **Settings**, **Export**, plus a subject selector. A yellow **Resume** button appears whenever an unfinished study session exists for the current subject. **Ctrl+K** opens a global search palette from any tab (topics, lessons, formulas, notes, questions, PDFs).
 
 ### Dashboard
 Overall mastery %, per-topic mastery tree (paper → module → topic-group → leaf, mastery-coloured), and a recent-attempts list (expandable to see your answer + grader feedback). Each attempt row shows the elapsed time alongside the date.
@@ -95,6 +99,7 @@ Two modes selectable on the start screen:
 - **Topic picker** — collapsible search-and-tick of leaf topics. Pick up to N (= chosen question count) specific topics, or leave empty to auto-pick the weakest.
 - **Live build progress** — questions generated in parallel; the UI streams "3/7 — 4.2.1 Stationary waves" as each one finishes.
 - **Streaming grader** — feedback streams token-by-token via SSE.
+- **Final-answer box (SymPy check)** — optionally type your final symbolic/numeric answer below the working box. A computer-algebra system checks it for algebraic equivalence against the question's canonical answer and feeds the verdict to the grader, so a correct answer in *any* equivalent form (`m v^2/2` ≡ `½mv²`) is credited and a wrong one isn't talked up. Inconclusive/unparseable input is ignored — the LLM just grades unaided.
 - **Charts (Chart.js)** — when a question genuinely needs a graph (e.g. v–t analysis, IV characteristics, decay curve), the model emits structured data and the chart is rendered inline beside the question.
 - **SVG diagrams** — for circuit diagrams, free-body diagrams, ray diagrams, and experimental setups, the model generates inline SVG rendered on a dark background.
 - **Export question** — download any question (text, markscheme, figure data) as JSON for offline use.
@@ -123,6 +128,51 @@ Two modes selectable on the start screen:
 ### Notebook (`/notebook`)
 Surfaces every consolidation note you've written, grouped by topic, newest first. Each entry includes the marks chip, paper-question source, date, an expandable "Question" excerpt, and your note rendered as markdown.
 
+### Learn (`/learn`)
+
+3-pane lesson environment:
+
+- **Left rail** — collapsible topic tree (module → group → leaf) with per-leaf mastery dots (red / yellow / green) and a marker showing which topics already have a generated lesson.
+- **Center pane** — lesson view for the selected topic. If no lesson exists yet, click **Generate lesson** to have Claude write one (concept overview, key equations, worked examples, common pitfalls, intuition). Cached forever in the `lessons` table; **Re-generate** overwrites. All math renders via KaTeX (`$...$` and `$$...$$`). Lesson generation defaults to the Claude CLI subscription, not the API.
+- **Right rail** — always-on data: References (Feynman / HRK / Riley / Sadri / Boas with clickable Feynman URLs), prerequisites + sibling-topic chips, mastery + recent attempts, your consolidation notes for the topic, and a compact PDF list with upload.
+
+#### Reference links
+- Feynman links are built from parsed `FLP Vol. I/II/III Table of Contents.html` files at the repo root (115 chapters indexed). URLs are zero-padded correctly (e.g. `I_08.html`, not `I_8.html`). Refs with unparseable format fall back to a Google site-search link rather than a dead badge.
+- To audit every `feynman_ref` in `uniphys_topic_tree.json` against the real TOC, run `python -m scripts.audit_feynman_refs` (batched, uses Claude CLI subscription). Writes a diff to `feynman_audit.json` for manual review — never auto-edits the tree.
+
+#### PDF viewer
+PDFs upload to `data/pdfs/` and stream through the iframe modal. The last viewed page persists in DB (`pdfs.last_page`); reopening jumps back to that page via `#page=N`. The **Save position** button prompts for the current page (Chrome's native viewer doesn't expose page state to scripts); Firefox/PDF.js builds can auto-save on close via `navigator.sendBeacon`.
+
+### Formulas (`/formulas`)
+Searchable KaTeX-rendered equation library. Self-populating: every equation Claude emits during lesson generation is also upserted into `formulas(topic_id, name, latex, vars_json)`. Grouped by module, live filter on name / topic / symbol, click an equation's topic label to jump to its lesson. Each card also carries two active-practice buttons — **✦ Derive it** and **⚖ Sanity check** (below).
+
+### Derivation Trainer (`/derive`)
+Click **✦ Derive it** on any formula to be walked through deriving it yourself, one step at a time. Claude generates (and caches, per formula) a step list — each step shows an instruction but **not** the answer. You type the next line of working in a resizable multi-line box; **Ctrl+Enter** checks it. Grading is **hybrid**: an exact algebraic match is accepted instantly by SymPy; anything else (a different but equivalent rearrangement, a different symbol name like `F` vs `F_s`, or a prose justification) is adjudicated by a short LLM call, so cosmetic differences aren't marked wrong. A three-rung **hint ladder** goes nudge → rationale → reveal. On finish, the attempt is scored and scheduled for spaced review on the formula's own SM-2 track.
+
+### Drills (`/drill`)
+Two free-text, LLM-graded drill types, both spaced-repeated:
+- **Misconception drills** — harvested *for free* from your own history: any question you got a `misconception` error tag on becomes a card built from that question's stored misconceptions. It shows the plausible-but-wrong belief and asks you to explain why it's wrong and state the correct physics. Trigger a rebuild with **↻ Refresh drills** in Review.
+- **Sanity checks** — click **⚖ Sanity check** on a formula to generate 2–4 *limiting-case* ("what happens as `m → 0`? why?") and *dimensional-analysis* questions, graded on the quality of your reasoning against a model answer.
+
+### Roadmap (`/roadmap`)
+- **Module ribbons** — sorted weakest-first, showing mastered / in-progress / not-started counts per module and average mastery %.
+- **Weakest topics** — 5 lowest-scoring leaves with any attempts, one click to drop into Learn.
+- **Upcoming reviews** — SRS-due topics grouped Overdue / Today / This week, pulled from `mastery.next_review`.
+- **Active practice** — per-kind totals and due counts (derivations / misconceptions / sanity checks), linking into Review.
+
+### Review (`/review`)
+Surfaces the SRS queue that previously ran silently.
+- **Practice queue** (top) — every due derivation / misconception card / sanity check from your own `practice_schedule`, each tagged by kind, linking straight into the Derivation Trainer or the matching drill. The **↻ Refresh drills** button re-harvests misconception cards from your recent mistakes.
+- **Topic recall** — each due topic offers **Quick review** (launches a Study session on that topic) or **Mark reviewed** (bumps `next_review` forward without a session — a "soft" SM-2 acknowledgement).
+
+### Settings (`/settings`)
+In-app form for `DAILY_NEW`, `DAILY_RECALL`, default difficulty, default mode, generation model, generation provider. Values land in a `settings` k/v table so `.env` doesn't need editing for routine tuning.
+
+### Export (`/export`)
+- **Download .db** — full SQLite file (topics, attempts, mastery, lessons, formulas, settings).
+- **Download notes.md** — every consolidation note grouped by topic.
+- **Download progress.json** — attempts + mastery + lesson cache as JSON.
+
 ## How it works
 
 | Job | Model | Why |
@@ -131,7 +181,23 @@ Surfaces every consolidation note you've written, grouped by topic, newest first
 | Generating new questions | Claude Sonnet 4.6 | Best at mimicking exam style and calibrating difficulty |
 | Validating generated questions | Claude Haiku 4.5 | Checks solvability, consistency, markscheme accuracy — cheaper than Sonnet |
 | Grading answers | Claude Sonnet 4.6 | Reliable partial credit + actionable feedback |
-| Dashboard / progress / notebook | No LLM | SQLite queries + HTML |
+| Learn-tab lessons + Feynman audit | Claude Sonnet 4.6 via **CLI subscription** | Goes through `~/.local/bin/claude -p` so it doesn't bill API credits |
+| Derivation / sanity-check *content* | Claude via **CLI subscription** | Generated once, cached per formula; reuses the lesson dispatch |
+| Final-answer & derivation-step checking | **SymPy** (no LLM) | Deterministic algebraic equivalence; LLM only when SymPy can't decide |
+| Misconception-card *content* | No LLM | Harvested from your history + stored misconceptions |
+| Drill / step reasoning grading | Claude (configured provider) | Judges explanations and inconclusive steps |
+| Dashboard / progress / notebook / formulas / roadmap / review pages | No LLM | SQLite queries + HTML |
+
+### Claude CLI optimizer (`studybot/llm_claude_cli.py`)
+
+Lesson generation and the Feynman audit fan out many CLI calls; the wrapper applies several token-discipline measures:
+
+- `--no-session-persistence` on every call — guarantees a clean isolated context, no accumulation across calls.
+- Schemas are JSON-minified (~40% smaller payload than indented).
+- `MAX_PROMPT_CHARS = 20000` guardrail raises `ValueError` rather than silently sending a 50 k-char prompt.
+- `call_json_batch()` sends N items in one CLI invocation instead of N — the system prompt + schema is sent once per batch. The Feynman audit runs in batches of 20 (4 calls total for ~70 topics instead of 70).
+- `_tidy()` trims trailing whitespace and collapses 3+ blank lines before sending.
+- Debug log estimates input tokens (chars/4) per call so context drift is visible.
 
 ### Question generation pipeline
 
@@ -146,8 +212,9 @@ Surfaces every consolidation note you've written, grouped by topic, newest first
 
 ### Spaced repetition
 
-- **SM-2** per topic (ease, interval, repetitions). Mastery score is a 0–1 EMA (alpha=0.2) of recent grades, used to pick "weakest" topics.
+- **SM-2** per topic (ease, interval, repetitions). Mastery score is a 0–1 EMA of recent grades, used to pick "weakest" topics. Module 1 (practical skills) and Module 2 (foundations) use alpha=0.6 (~3× faster mastery gain) because they are one-off foundational skills; all other topics use alpha=0.2.
 - **Error-pattern boosting** — topics with recent repeated low grades (sm2_grade ≤ 2 in the last 14 days) get an error boost of up to 0.3, pushing them higher in the weakest-topics ranking so you study what you keep getting wrong.
+- **Active-practice SRS** — derivations, misconception cards, and sanity checks each carry their own SM-2 schedule (`practice_schedule`), independent of topic mastery, and surface in the Review practice queue when due. They reuse the same SM-2 functions as topic recall.
 - **Daily set** — by default `DAILY_NEW=7` generated questions on the weakest topics + `DAILY_RECALL=3` past-paper questions due for spaced recall. Recall questions are ordered by: fewest times seen, then lowest last grade, then most overdue.
 - **Mock-paper set** — every question from a chosen past paper, in original order. Batch-graded at the end.
 - **Files API caching** — uploaded PDFs are tracked in `files_cache` so you don't re-upload between runs.
@@ -179,3 +246,15 @@ Per-question cost breakdown (daily session):
 | **Total per question** | | **~$0.02–0.03** |
 
 Hybrid is ~50× cheaper for the one-time extraction; identical DB quality.
+
+### Learn-tab lesson cost (per-topic, one-time)
+
+Lesson generation is one Claude call returning all five sections at once. Approximate input ~450 tokens, output ~2 000 tokens per lesson.
+
+| Route | Cost per lesson | Cost to fill 68-leaf tree |
+|---|---|---|
+| Sonnet 4.6 API | ~$0.03 | ~$2 |
+| Haiku 4.5 API | ~$0.01 | ~$0.70 |
+| Claude CLI subscription | $0 marginal | $0 marginal |
+
+Switch `gen_model` in `/settings` to `claude-haiku-4-5-20251001` if you want cheaper lessons (or want to leave subscription quota for harder work).

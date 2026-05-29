@@ -8,3 +8,22 @@ __pycache__/
 # Past-paper PDFs are copyrighted exam-board material. Bring your own.
 Physics Past Papers/
 Mathematics Past Papers/
+
+# Copyrighted textbook PDFs and per-paper source PDFs. Bring your own.
+data/pdfs/
+*.pdf
+
+# Copyrighted exam-paper transcriptions (generated locally). Bring your own.
+export/
+
+# SQLite runtime/backup artifacts (only the source schema/code is tracked).
+*.db-shm
+*.db-wal
+*.db.bak
+data/*.log
+*.log
+
+# Locally generated data dumps and saved app output.
+questions_repaired.csv
+Learn — UniPhys.html
+Learn — UniPhys_files/

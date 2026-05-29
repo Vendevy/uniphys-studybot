@@ -1,4 +1,4 @@
-"""Web study interface HTML template for PhysicsBot.
+"""Web study interface HTML template for UniPhys.
 
 Served by dashboard.py at /study.  Vanilla JS + KaTeX from CDN.
 """
@@ -8,7 +8,7 @@ STUDY_HTML = '''<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Study — PhysicsBot</title>
+<title>Study — UniPhys</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -374,6 +374,9 @@ body {
     font-variant-numeric:tabular-nums;
 }
 .topic-picker-counter.active { color:#818cf8; }
+.topic-mode-btn { font-size:11px; padding:2px 7px; height:auto; color:#a1a1aa; border:1px solid rgba(255,255,255,0.08); }
+.topic-mode-btn:hover { color:#e4e4e7; }
+.topic-mode-btn.active { color:#818cf8; border-color:rgba(129,140,248,0.4); }
 .topic-picker-chevron {
     width:12px; height:12px; color:#52525b;
     transition:transform 0.2s;
@@ -513,7 +516,7 @@ body {
 <div class="header">
     <div class="header-inner">
         <div class="header-left">
-            <h1>PhysicsBot</h1>
+            <h1>UniPhys</h1>
             <p>Interactive Study Session</p>
         </div>
         <div class="header-actions">
@@ -586,12 +589,21 @@ body {
                         <option value="6">6 — Extremely Difficult A-Level</option>
                     </select>
                 </div>
+                <div class="opt-cell" id="mode-cell" style="display:none;">
+                    <div class="opt-label">Question mode</div>
+                    <select class="diff-select" id="select-mode">
+                        <option value="computational" selected>Computational (Halliday-style)</option>
+                        <option value="conceptual">Conceptual (Feynman-style)</option>
+                        <option value="code">Code (algorithm/pseudocode)</option>
+                        <option value="mixed">Mixed</option>
+                    </select>
+                </div>
                 <div class="opt-cell">
                     <div class="opt-label">Model</div>
                     <select class="diff-select" id="select-model">
                     </select>
                 </div>
-                <div class="opt-cell">
+                <div class="opt-cell" id="past-paper-style-cell">
                     <div class="opt-label">Past-paper style anchor</div>
                     <label class="opt-row" style="cursor:pointer; user-select:none;">
                         <input type="checkbox" id="input-use-past-paper-style" checked>
@@ -606,7 +618,10 @@ body {
                         <svg class="topic-picker-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
                         <span class="topic-picker-title">Choose specific topics (optional)</span>
                     </div>
-                    <span class="topic-picker-counter" id="topic-picker-counter">Auto: weakest topics</span>
+                    <div style="display:flex; align-items:center; gap:6px;">
+                        <button class="btn btn-ghost topic-mode-btn" id="topic-mode-btn" onclick="toggleTopicMode(event)" title="Switch between weakest/random auto-selection">Auto: weakest</button>
+                        <span class="topic-picker-counter" id="topic-picker-counter"></span>
+                    </div>
                 </div>
                 <div class="topic-picker-body">
                     <div class="topic-search-row">
@@ -616,7 +631,7 @@ body {
                         <div class="topic-list-empty">Loading topics...</div>
                     </div>
                     <div class="topic-picker-actions">
-                        <span class="topic-hint" id="topic-hint">Pick up to {{DAILY_NEW}} topics. Leave empty to auto-pick weakest.</span>
+                        <span class="topic-hint" id="topic-hint">Pick up to {{DAILY_NEW}} topics. Leave empty to auto-pick.</span>
                         <button class="btn btn-ghost" onclick="clearTopicSelection()">Clear</button>
                     </div>
                 </div>
@@ -634,9 +649,7 @@ body {
         <div class="section-label" id="progress-label">Question 1 / 10</div>
         <div class="progress-track"><div class="progress-fill" id="progress-bar" style="width:0%"></div></div>
         <div class="question-nav" id="question-nav" style="display:none;">
-            <button class="btn btn-ghost nav-btn" id="btn-prev" onclick="navigateQuestion(-1)" disabled>&larr; Prev</button>
             <div class="question-dots" id="question-dots"></div>
-            <button class="btn btn-ghost nav-btn" id="btn-nav-next" onclick="navigateQuestion(1)">Next &rarr;</button>
         </div>
 
         <div class="card">
@@ -665,7 +678,10 @@ body {
             <div class="question-text" id="question-text">Loading...</div>
             <div id="answer-section">
                 <textarea class="answer-area" id="answer-input" placeholder="Type your answer here..." oninput="autosaveAnswer()"></textarea>
-                <div class="kbd-hint">Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to submit &middot; <kbd>&larr;</kbd> <kbd>&rarr;</kbd> to navigate</div>
+                <input type="text" id="final-answer-input"
+                    placeholder="Final answer (optional) — e.g. v = sqrt(2 g h) — checked symbolically"
+                    style="margin-top:8px;width:100%;box-sizing:border-box;padding:10px 12px;background:#15181d;border:1px solid #3a3f47;border-radius:8px;color:#e6e6e6;font-family:ui-monospace,Menlo,monospace;font-size:14px;" />
+                <div class="kbd-hint">Press <kbd>Ctrl</kbd>+<kbd>Enter</kbd> to submit</div>
                 <div id="question-actions" style="margin-top:16px; display:flex; justify-content:flex-end; gap:10px;">
                     <button class="btn btn-ghost" id="btn-skip" onclick="skipQuestion()" style="color:#9aa0a8;border:1px solid #3a3f47;">Skip</button>
                     <button class="btn btn-primary" id="btn-submit" onclick="submitAnswer()">
@@ -733,6 +749,12 @@ body {
             <div class="review-section">
                 <div class="review-label">Feedback</div>
                 <div class="review-content" id="review-feedback">...</div>
+            </div>
+            <div class="review-section" id="review-misconceptions-section" style="display:none;">
+                <details>
+                    <summary class="review-label" style="cursor:pointer; user-select:none;">Common Misconceptions</summary>
+                    <div class="review-content" id="review-misconceptions">...</div>
+                </details>
             </div>
             <div class="consolidate-box">
                 <div class="consolidate-label">Consolidate</div>
@@ -1137,7 +1159,7 @@ async function loadModelOptions() {
         if (!data.ok) return;
         const sel = document.getElementById('select-model');
         sel.innerHTML = data.providers.map(p => {
-            const selected = p.id === data.current_provider ? ' selected' : '';
+            const selected = (p.id === data.current_provider && p.model === data.current_model) ? ' selected' : '';
             return `<option value="${p.model}" data-provider="${p.id}"${selected}>${p.label}</option>`;
         }).join('');
     } catch (e) { /* silent — keep empty dropdown */ }
@@ -1249,11 +1271,22 @@ function clearTopicSelection() {
     renderTopicList();
 }
 
+let topicMode = 'weakest'; // 'weakest' | 'random'
+
+function toggleTopicMode(e) {
+    e.stopPropagation();
+    topicMode = topicMode === 'weakest' ? 'random' : 'weakest';
+    const btn = document.getElementById('topic-mode-btn');
+    btn.textContent = topicMode === 'weakest' ? 'Auto: weakest' : 'Auto: random';
+    btn.classList.toggle('active', topicMode === 'random');
+    updateTopicCounter();
+}
+
 function updateTopicCounter() {
     const el = document.getElementById('topic-picker-counter');
     const n = selectedTopicIds.size;
     if (n === 0) {
-        el.textContent = 'Auto: weakest topics';
+        el.textContent = '';
         el.classList.remove('active');
     } else {
         el.textContent = `${n} / ${getNNew()} selected`;
@@ -1305,12 +1338,15 @@ async function startSession() {
     try {
         const usePastPaperStyle = document.getElementById('input-use-past-paper-style')?.checked ?? true;
         const modelSel = document.getElementById('select-model');
+        const modeSel = document.getElementById('select-mode');
         const body = {
             n_new: nNew,
             difficulty: difficulty,
             use_past_paper_style: usePastPaperStyle,
             provider: modelSel?.selectedOptions[0]?.dataset?.provider || '',
             model: modelSel?.value || '',
+            topic_mode: topicMode,
+            mode: modeSel?.value || 'computational',
         };
         if (SUBJECT_ID) body.subject_id = parseInt(SUBJECT_ID, 10);
         if (topicIds.length) body.topic_ids = topicIds;
@@ -1402,12 +1438,12 @@ function pollBuild(buildId) {
     tick();
 }
 
-async function loadAndResumeSession(sessionId) {
+async function loadAndResumeSession(resumeId) {
     try {
-        const res = await fetch(`/api/study/resume?session_id=${sessionId}`);
+        const res = await fetch(`/api/study/resume?session_id=${resumeId}`);
         const data = await res.json();
         if (!data.ok) throw new Error(data.error || 'Failed to load session');
-        
+
         sessionId = data.session_id;
         questions = data.questions;
         attempts = (data.attempts || []).map(a => ({...a}));
@@ -1546,6 +1582,8 @@ function showQuestion() {
             restored = loadAutosave(currentPos);
         }
         document.getElementById('answer-input').value = restored;
+        const finalInput = document.getElementById('final-answer-input');
+        if (finalInput) finalInput.value = '';
         document.getElementById('answer-input').focus();
     }
 
@@ -1572,6 +1610,7 @@ function showQuestion() {
 async function submitAnswer() {
     if (sessionMode === 'mock') return submitMockAnswer();
     const answer = document.getElementById('answer-input').value.trim();
+    const finalAnswer = (document.getElementById('final-answer-input')?.value || '').trim();
     if (!answer) { toast('Please type an answer before submitting.', true); return; }
     const q = questions[currentPos];
     setLoading('btn-submit', true);
@@ -1599,33 +1638,50 @@ async function submitAnswer() {
                 session_id: sessionId,
                 position: currentPos,
                 answer: answer,
+                final_answer: finalAnswer,
                 time_spent_seconds: elapsed,
             }),
         });
         if (!res.ok || !res.body) throw new Error('Stream failed');
+        const ctype = (res.headers.get('Content-Type') || '').toLowerCase();
+        if (!ctype.includes('text/event-stream')) {
+            const text = await res.text();
+            try {
+                const j = JSON.parse(text);
+                throw new Error(j.error || text || 'Server returned non-stream response');
+            } catch (e) {
+                if (e instanceof SyntaxError) throw new Error(text || 'Server returned non-stream response');
+                throw e;
+            }
+        }
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let textBuf = '';
+        const processBlock = (block) => {
+            const line = block.split('\\n').find(l => l.startsWith('data: '));
+            if (!line) return;
+            let ev;
+            try { ev = JSON.parse(line.slice(6)); } catch (e) { return; }
+            if (ev.type === 'delta') {
+                buffer += ev.text;
+                fbEl.textContent = extractFeedbackPreview(buffer);
+            } else if (ev.type === 'final') {
+                finalResult = ev;
+            } else if (ev.type === 'error') {
+                throw new Error(ev.message);
+            }
+        };
         while (true) {
             const {done, value} = await reader.read();
-            if (done) break;
+            if (done) {
+                textBuf += decoder.decode();
+                if (textBuf.trim()) processBlock(textBuf);
+                break;
+            }
             textBuf += decoder.decode(value, {stream: true});
             const events = textBuf.split('\\n\\n');
             textBuf = events.pop();
-            for (const block of events) {
-                const line = block.split('\\n').find(l => l.startsWith('data: '));
-                if (!line) continue;
-                let ev;
-                try { ev = JSON.parse(line.slice(6)); } catch (e) { continue; }
-                if (ev.type === 'delta') {
-                    buffer += ev.text;
-                    fbEl.textContent = extractFeedbackPreview(buffer);
-                } else if (ev.type === 'final') {
-                    finalResult = ev;
-                } else if (ev.type === 'error') {
-                    throw new Error(ev.message);
-                }
-            }
+            for (const block of events) processBlock(block);
         }
         if (!finalResult) throw new Error('No grade returned');
         attempts.push({
@@ -1940,6 +1996,14 @@ function renderReviewCard() {
     document.getElementById('review-answer').innerHTML = markdownToHtml(item.user_answer);
     document.getElementById('review-markscheme').innerHTML = markdownToHtml(item.markscheme);
     document.getElementById('review-feedback').innerHTML = markdownToHtml(item.feedback);
+    const misconceptionsSection = document.getElementById('review-misconceptions-section');
+    if (item.misconceptions && item.misconceptions.length > 0) {
+        const misconceptionsHtml = item.misconceptions.map(m => `<li>${escapeHtml(m)}</li>`).join('');
+        document.getElementById('review-misconceptions').innerHTML = `<ul style="padding-left:20px;">${misconceptionsHtml}</ul>`;
+        misconceptionsSection.style.display = '';
+    } else {
+        misconceptionsSection.style.display = 'none';
+    }
     document.getElementById('consolidate-input').value = item.consolidation || '';
     document.getElementById('btn-review-prev').style.visibility = reviewIndex > 0 ? 'visible' : 'hidden';
     const isLast = reviewIndex >= reviewData.length - 1;
@@ -2025,12 +2089,6 @@ document.addEventListener('keydown', (e) => {
         } else if (e.key === 'Escape') {
             e.preventDefault();
             skipQuestion();
-        } else if (e.key === 'ArrowLeft') {
-            e.preventDefault();
-            navigateQuestion(-1);
-        } else if (e.key === 'ArrowRight') {
-            e.preventDefault();
-            navigateQuestion(1);
         }
     }
     // Result screen: → advances
@@ -2046,6 +2104,45 @@ document.addEventListener('keydown', (e) => {
 checkResume();
 loadModelOptions();
 onNNewChange();
+initSubjectUI();
+
+async function initSubjectUI() {
+    try {
+        const res = await fetch('/api/subjects');
+        const data = await res.json();
+        if (!data || !data.subjects) return;
+        const subjects = data.subjects;
+        let currentSubject = null;
+        if (SUBJECT_ID) {
+            currentSubject = subjects.find(s => s.id === parseInt(SUBJECT_ID, 10));
+        }
+        if (!currentSubject && subjects.length > 0) {
+            currentSubject = subjects[0];
+        }
+        if (!currentSubject) return;
+        const isUniphys = currentSubject.name && (
+            currentSubject.name.toLowerCase().includes('university') ||
+            currentSubject.name.toLowerCase().includes('liverpool')
+        );
+        const hasPapers = currentSubject.has_papers;
+        if (isUniphys) {
+            const diffSel = document.getElementById('select-difficulty');
+            diffSel.innerHTML = `
+                <option value="1">L1 — Direct application</option>
+                <option value="2">L2 — Standard problem</option>
+                <option value="3" selected>L3 — Multi-step synthesis</option>
+                <option value="4">L4 — Deep reasoning</option>
+                <option value="5">L5 — Hard problem-class</option>
+            `;
+            document.getElementById('mode-cell').style.display = '';
+            document.getElementById('past-paper-style-cell').style.display = 'none';
+        }
+        if (!hasPapers) {
+            document.getElementById('mode-mock').style.display = 'none';
+            document.getElementById('paper-picker').style.display = 'none';
+        }
+    } catch (e) { /* silent */ }
+}
 </script>
 </body>
 </html>'''

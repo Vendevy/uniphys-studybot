@@ -39,7 +39,7 @@ def fetch_entries(conn: sqlite3.Connection, subject_id: int) -> list[dict]:
         SELECT
             sq.consolidation,
             a.answered_at, a.user_answer, a.marks_awarded, a.total_marks,
-            q.id AS qid, q.text AS qtext, q.qnum, q.source,
+            q.id AS qid, q.text AS qtext, q.qnum, q.source, q.misconceptions,
             (
                 SELECT GROUP_CONCAT(t.code || ' ' || t.title, ' | ')
                 FROM question_topics qt JOIN topics t ON t.id = qt.topic_id
@@ -109,6 +109,22 @@ def render(subject_name: str, subject_id: int, subjects: list[dict], entries: li
                     f'<span class="note-source">{html.escape(qsource)} {html.escape(qnum)}</span>'
                     if qsource else ""
                 )
+                misconceptions_html = ""
+                raw_misconceptions = e.get("misconceptions")
+                if raw_misconceptions:
+                    import json as _json
+                    try:
+                        items_list = _json.loads(raw_misconceptions)
+                        if isinstance(items_list, list) and items_list:
+                            bullets = "".join(f"<li>{html.escape(str(m))}</li>" for m in items_list)
+                            misconceptions_html = f"""
+                                <details class="note-question">
+                                    <summary>Common Misconceptions</summary>
+                                    <div class="note-question-body"><ul style="padding-left:20px;">{bullets}</ul></div>
+                                </details>
+                            """
+                    except (_json.JSONDecodeError, TypeError):
+                        pass
                 cards.append(f"""
                     <div class="note-card">
                         <div class="note-meta">
@@ -120,6 +136,7 @@ def render(subject_name: str, subject_id: int, subjects: list[dict], entries: li
                             <summary>Question</summary>
                             <div class="note-question-body">{html.escape(_excerpt(e.get('qtext'), 600))}</div>
                         </details>
+                        {misconceptions_html}
                         <div class="note-body">{_md_to_html(e['consolidation'])}</div>
                     </div>
                 """)
@@ -138,7 +155,7 @@ def render(subject_name: str, subject_id: int, subjects: list[dict], entries: li
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Notebook — PhysicsBot</title>
+<title>Notebook — UniPhys</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">

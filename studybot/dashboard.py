@@ -1,7 +1,7 @@
 """Local web dashboard for PhysicsBot progress tracking.
 
 Usage:
-    python -m studybot dashboard          # opens http://localhost:5050
+    python -m studybot dashboard          # opens http://localhost:5070
     python -m studybot dashboard --port 8080
 """
 from __future__ import annotations
@@ -10,13 +10,13 @@ import json
 import os
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import config
-from .db import connect, migrate
+from .db import connect, init_db
 from concurrent.futures import ThreadPoolExecutor
 
 from .daily import build_session, build_mock_session
@@ -53,7 +53,10 @@ def _format_time(seconds: int | None) -> str:
     h, m = divmod(m, 60)
     return f"{h}h {m:02d}m"
 
-PORT = 5050
+PORT = 5070
+
+# Cap PDF uploads so a stray/huge file can't be read wholesale into memory.
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024  # 200 MB
 
 
 def _get_subjects() -> list[dict]:
@@ -61,7 +64,15 @@ def _get_subjects() -> list[dict]:
         rows = conn.execute(
             "SELECT id, name, board FROM subjects ORDER BY id"
         ).fetchall()
-        return [dict(r) for r in rows]
+        subjects = []
+        for r in rows:
+            d = dict(r)
+            n_papers = conn.execute(
+                "SELECT COUNT(*) AS n FROM papers WHERE subject_id = ?", (r["id"],)
+            ).fetchone()["n"]
+            d["has_papers"] = n_papers > 0
+            subjects.append(d)
+        return subjects
 
 
 def _get_subject_stats(conn: sqlite3.Connection, subject_id: int) -> dict:
@@ -145,6 +156,55 @@ def _get_topic_tree(conn: sqlite3.Connection, subject_id: int) -> list[dict]:
             by_id[pid]["children"].append(node)
 
     return roots
+
+
+def _parse_textbook_refs(content: str | None) -> dict:
+    """Parse textbook references from topic content string."""
+    refs = {"hrk": None, "feynman": None, "riley": None, "sadri": None, "boas": None, "other": None, "mode": None}
+    if not content:
+        return refs
+    parts = content.split(" | ")
+    for part in parts:
+        part = part.strip()
+        if part.startswith("HRK ch."):
+            refs["hrk"] = part.replace("HRK ch.", "").strip()
+        elif part.startswith("Feynman"):
+            refs["feynman"] = part.replace("Feynman", "").strip()
+        elif part.startswith("Ref:"):
+            ref_text = part.replace("Ref:", "").strip()
+            if "Riley" in ref_text:
+                refs["riley"] = ref_text.replace("Riley", "").strip()
+            elif "Sadri" in ref_text:
+                refs["sadri"] = ref_text.replace("Sadri", "").strip()
+            elif "Boas" in ref_text:
+                refs["boas"] = ref_text.replace("Boas", "").strip()
+            else:
+                refs["other"] = ref_text
+        elif part.startswith("Mode:"):
+            refs["mode"] = part.replace("Mode:", "").strip()
+    return refs
+
+
+def _feynman_url(feynman_ref: str | None, topic_title: str | None = None) -> str | None:
+    """Convert Feynman reference to a canonical chapter URL.
+
+    Uses the parsed Vol I/II/III TOC HTMLs (see `studybot/feynman_toc.py`) so the
+    chapter number is always zero-padded correctly (`I_08.html`, not `I_8.html`).
+
+    When `feynman_ref` is present but unparseable (typo, weird format) and a
+    `topic_title` is supplied, falls back to a Google site-search link so the
+    badge is still useful. Returns None when `feynman_ref` is empty/None — those
+    topics are intentionally unmapped (e.g. photoelectric effect) and a dead
+    search beats an unclickable promise.
+    """
+    from . import feynman_toc
+
+    url = feynman_toc.ref_to_url(feynman_ref)
+    if url:
+        return url
+    if feynman_ref and feynman_ref.strip() and topic_title:
+        return feynman_toc.search_fallback_url(topic_title)
+    return None
 
 
 def _compute_group_avg(node: dict) -> float:
@@ -292,7 +352,48 @@ def _build_html(subject_id: int | None = None) -> str:
             </div>
             """
         elif level == 2:
-            # Topic group - render children as chips
+            if not node.get("children"):
+                leaf_avg = (node.get("score", 0.0) or 0.0) * 100
+                if leaf_avg >= 70:
+                    color = "#22c55e"
+                elif leaf_avg >= 30:
+                    color = "#eab308"
+                elif leaf_avg > 0:
+                    color = "#ef4444"
+                else:
+                    color = "#3f3f46"
+                reviewed = "reviewed" if node.get("last_reviewed") else "unreviewed"
+                refs = _parse_textbook_refs(node.get("content"))
+                feynman_url = _feynman_url(refs.get("feynman"), node.get("title"))
+                ref_badges = ""
+                if refs.get("hrk"):
+                    ref_badges += f'<span class="ref-badge" title="Halliday, Resnick & Krane ch. {refs["hrk"]}">HRK {refs["hrk"]}</span>'
+                if feynman_url:
+                    ref_badges += f'<a href="{feynman_url}" target="_blank" class="ref-badge ref-link" title="Feynman Lectures {refs["feynman"]}">Feynman {refs["feynman"]}</a>'
+                elif refs.get("feynman"):
+                    ref_badges += f'<span class="ref-badge" title="Feynman Lectures {refs["feynman"]}">Feynman {refs["feynman"]}</span>'
+                if refs.get("riley"):
+                    ref_badges += f'<span class="ref-badge" title="Riley, Hobson & Bence {refs["riley"]}">Riley {refs["riley"]}</span>'
+                if refs.get("sadri"):
+                    ref_badges += f'<span class="ref-badge" title="Sadri & Hassani {refs["sadri"]}">Sadri {refs["sadri"]}</span>'
+                if refs.get("boas"):
+                    ref_badges += f'<span class="ref-badge" title="Boas {refs["boas"]}">Boas {refs["boas"]}</span>'
+                if refs.get("other"):
+                    ref_badges += f'<span class="ref-badge" title="{refs["other"]}">{refs["other"]}</span>'
+                mode_badge = ""
+                if refs.get("mode"):
+                    mode_colors = {"computational": "#6366f1", "conceptual": "#a855f7", "code": "#06b6d4"}
+                    mode_color = mode_colors.get(refs["mode"], "#52525b")
+                    mode_badge = f'<span class="mode-badge" style="color:{mode_color};border-color:{mode_color}">{refs["mode"]}</span>'
+                return f"""
+                    <div class="topic-chip" style="border-left-color: {color}">
+                        <div class="topic-chip-main">
+                            <span class="topic-name">{node['code']} {node['title']}</span>
+                            <span class="topic-meta">{leaf_avg:.0f}%</span>
+                        </div>
+                        <div class="topic-chip-refs">{ref_badges}{mode_badge}</div>
+                    </div>
+                """
             chips = ""
             for leaf in node.get("children", []):
                 leaf_avg = (leaf.get("score", 0.0) or 0.0) * 100
@@ -305,10 +406,35 @@ def _build_html(subject_id: int | None = None) -> str:
                 else:
                     color = "#3f3f46"
                 reviewed = "reviewed" if leaf.get("last_reviewed") else "unreviewed"
+                refs = _parse_textbook_refs(leaf.get("content"))
+                feynman_url = _feynman_url(refs.get("feynman"), leaf.get("title"))
+                ref_badges = ""
+                if refs.get("hrk"):
+                    ref_badges += f'<span class="ref-badge" title="Halliday, Resnick & Krane ch. {refs["hrk"]}">HRK {refs["hrk"]}</span>'
+                if feynman_url:
+                    ref_badges += f'<a href="{feynman_url}" target="_blank" class="ref-badge ref-link" title="Feynman Lectures {refs["feynman"]}">Feynman {refs["feynman"]}</a>'
+                elif refs.get("feynman"):
+                    ref_badges += f'<span class="ref-badge" title="Feynman Lectures {refs["feynman"]}">Feynman {refs["feynman"]}</span>'
+                if refs.get("riley"):
+                    ref_badges += f'<span class="ref-badge" title="Riley, Hobson & Bence {refs["riley"]}">Riley {refs["riley"]}</span>'
+                if refs.get("sadri"):
+                    ref_badges += f'<span class="ref-badge" title="Sadri & Hassani {refs["sadri"]}">Sadri {refs["sadri"]}</span>'
+                if refs.get("boas"):
+                    ref_badges += f'<span class="ref-badge" title="Boas {refs["boas"]}">Boas {refs["boas"]}</span>'
+                if refs.get("other"):
+                    ref_badges += f'<span class="ref-badge" title="{refs["other"]}">{refs["other"]}</span>'
+                mode_badge = ""
+                if refs.get("mode"):
+                    mode_colors = {"computational": "#6366f1", "conceptual": "#a855f7", "code": "#06b6d4"}
+                    mode_color = mode_colors.get(refs["mode"], "#52525b")
+                    mode_badge = f'<span class="mode-badge" style="color:{mode_color};border-color:{mode_color}">{refs["mode"]}</span>'
                 chips += f"""
                     <div class="topic-chip {reviewed}" style="border-left-color: {color}">
-                        <span class="topic-name">{leaf['code']} {leaf['title']}</span>
-                        <span class="topic-meta">{leaf_avg:.0f}%</span>
+                        <div class="topic-chip-main">
+                            <span class="topic-name">{leaf['code']} {leaf['title']}</span>
+                            <span class="topic-meta">{leaf_avg:.0f}%</span>
+                        </div>
+                        <div class="topic-chip-refs">{ref_badges}{mode_badge}</div>
                     </div>
                 """
             return f"""
@@ -394,7 +520,7 @@ def _build_html(subject_id: int | None = None) -> str:
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PhysicsBot Dashboard</title>
+    <title>UniPhys Dashboard</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -681,13 +807,54 @@ def _build_html(subject_id: int | None = None) -> str:
             background: rgba(255, 255, 255, 0.02);
             border: 1px solid rgba(255, 255, 255, 0.04);
             border-left: 2px solid #3f3f46;
-            padding: 4px 10px 4px 8px;
+            padding: 8px 10px 8px 8px;
             border-radius: 6px;
             display: flex;
-            align-items: baseline;
-            gap: 8px;
+            flex-direction: column;
+            gap: 4px;
             transition: background 0.2s ease;
             cursor: default;
+            min-width: 180px;
+        }}
+        .topic-chip-main {{
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 8px;
+        }}
+        .topic-chip-refs {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            align-items: center;
+        }}
+        .ref-badge {{
+            font-size: 9px;
+            font-weight: 500;
+            color: #71717a;
+            background: rgba(255, 255, 255, 0.04);
+            padding: 1px 5px;
+            border-radius: 3px;
+            white-space: nowrap;
+        }}
+        .ref-link {{
+            color: #818cf8;
+            text-decoration: none;
+            border: 1px solid rgba(129, 140, 248, 0.3);
+        }}
+        .ref-link:hover {{
+            background: rgba(129, 140, 248, 0.1);
+            color: #a5b4fc;
+        }}
+        .mode-badge {{
+            font-size: 9px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            padding: 1px 5px;
+            border-radius: 3px;
+            border: 1px solid;
+            background: transparent;
         }}
         .topic-chip:hover {{
             background: rgba(255, 255, 255, 0.04);
@@ -820,6 +987,177 @@ def _build_html(subject_id: int | None = None) -> str:
             border-radius: 4px;
             color: #a1a1aa;
         }}
+        .roadmap-card {{
+            background: rgba(255, 255, 255, 0.02);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            border-radius: 12px;
+            padding: 24px;
+            margin-bottom: 32px;
+        }}
+        .roadmap-header {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 16px;
+            flex-wrap: wrap;
+            gap: 12px;
+        }}
+        .roadmap-title {{
+            font-size: 15px;
+            font-weight: 600;
+            color: #e4e4e7;
+        }}
+        .roadmap-controls {{
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            flex-wrap: wrap;
+        }}
+        .roadmap-input {{
+            background: #18181b;
+            border: 1px solid rgba(255,255,255,0.06);
+            color: #a1a1aa;
+            padding: 6px 10px;
+            border-radius: 6px;
+            font-family: inherit;
+            font-size: 12px;
+            width: 120px;
+        }}
+        .roadmap-input:focus {{
+            border-color: rgba(99, 102, 241, 0.5);
+            outline: none;
+        }}
+        .roadmap-label {{
+            font-size: 11px;
+            color: #52525b;
+            font-weight: 500;
+        }}
+        .roadmap-stats {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+            gap: 1px;
+            background: rgba(255, 255, 255, 0.04);
+            border-radius: 8px;
+            overflow: hidden;
+            margin-bottom: 20px;
+        }}
+        .roadmap-stat {{
+            background: #0a0a0a;
+            padding: 12px 16px;
+        }}
+        .roadmap-stat-value {{
+            font-size: 18px;
+            font-weight: 600;
+            color: #e4e4e7;
+        }}
+        .roadmap-stat-label {{
+            font-size: 11px;
+            color: #52525b;
+            margin-top: 2px;
+        }}
+        .roadmap-modules {{
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }}
+        .roadmap-module {{
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 10px 14px;
+            background: rgba(255, 255, 255, 0.02);
+            border: 1px solid rgba(255, 255, 255, 0.04);
+            border-radius: 8px;
+            transition: background 0.2s;
+        }}
+        .roadmap-module:hover {{
+            background: rgba(255, 255, 255, 0.04);
+        }}
+        .roadmap-module-rank {{
+            font-size: 11px;
+            font-weight: 700;
+            color: #52525b;
+            min-width: 20px;
+        }}
+        .roadmap-module-info {{
+            flex: 1;
+            min-width: 0;
+        }}
+        .roadmap-module-title {{
+            font-size: 13px;
+            font-weight: 500;
+            color: #d4d4d8;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }}
+        .roadmap-module-meta {{
+            font-size: 11px;
+            color: #52525b;
+            margin-top: 2px;
+        }}
+        .roadmap-module-progress {{
+            width: 80px;
+            text-align: right;
+        }}
+        .roadmap-module-pct {{
+            font-size: 12px;
+            font-weight: 600;
+            color: #6366f1;
+        }}
+        .roadmap-module-bar {{
+            height: 3px;
+            background: #18181b;
+            border-radius: 2px;
+            margin-top: 4px;
+            overflow: hidden;
+        }}
+        .roadmap-module-bar-fill {{
+            height: 100%;
+            background: #6366f1;
+            border-radius: 2px;
+        }}
+        .roadmap-priority {{
+            font-size: 9px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            padding: 2px 6px;
+            border-radius: 3px;
+        }}
+        .priority-high {{
+            color: #22c55e;
+            background: rgba(34, 197, 94, 0.1);
+        }}
+        .priority-medium {{
+            color: #eab308;
+            background: rgba(234, 179, 8, 0.1);
+        }}
+        .priority-low {{
+            color: #52525b;
+            background: rgba(255, 255, 255, 0.04);
+        }}
+        .roadmap-status {{
+            font-size: 12px;
+            padding: 8px 12px;
+            border-radius: 6px;
+            margin-top: 12px;
+        }}
+        .status-on-track {{
+            background: rgba(34, 197, 94, 0.1);
+            color: #22c55e;
+            border: 1px solid rgba(34, 197, 94, 0.2);
+        }}
+        .status-behind {{
+            background: rgba(234, 179, 8, 0.1);
+            color: #eab308;
+            border: 1px solid rgba(234, 179, 8, 0.2);
+        }}
+        .status-critical {{
+            background: rgba(239, 68, 68, 0.1);
+            color: #ef4444;
+            border: 1px solid rgba(239, 68, 68, 0.2);
+        }}
         @media (max-width: 720px) {{
             .container {{ padding: 20px 16px 48px; }}
             .header-inner {{ padding: 12px 16px; }}
@@ -833,7 +1171,7 @@ def _build_html(subject_id: int | None = None) -> str:
     <div class="header">
         <div class="header-inner">
             <div class="header-left">
-                <h1>PhysicsBot</h1>
+                <h1>UniPhys</h1>
                 <p>{subject['name']}</p>
             </div>
             <div class="header-actions">
@@ -847,6 +1185,10 @@ def _build_html(subject_id: int | None = None) -> str:
                 <a href="/study?subject={subject_id}" class="btn" style="text-decoration:none;">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
                     Study
+                </a>
+                <a href="/learn?subject={subject_id}" class="btn" style="text-decoration:none;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/><path d="M12 8v8"/><path d="M8 12h8"/></svg>
+                    Learn
                 </a>
                 <a href="/notebook?subject={subject_id}" class="btn" style="text-decoration:none;">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -898,9 +1240,154 @@ def _build_html(subject_id: int | None = None) -> str:
             {history_html}
         </div>
 
+        <p class="section-label">Study Roadmap</p>
+        <div class="roadmap-card" id="roadmap-card">
+            <div class="roadmap-header">
+                <span class="roadmap-title">Recommended Study Order</span>
+                <div class="roadmap-controls">
+                    <span class="roadmap-label">Target date:</span>
+                    <input type="date" class="roadmap-input" id="roadmap-target" value="">
+                    <span class="roadmap-label">Hours/week:</span>
+                    <input type="number" class="roadmap-input" id="roadmap-hours" value="20" min="1" max="80" style="width:60px">
+                    <button class="btn" onclick="updateRoadmap()" style="padding:6px 12px;font-size:12px;">Update</button>
+                </div>
+            </div>
+            <div class="roadmap-stats" id="roadmap-stats">
+                <div class="roadmap-stat">
+                    <div class="roadmap-stat-value" id="roadmap-total">—</div>
+                    <div class="roadmap-stat-label">Total topics</div>
+                </div>
+                <div class="roadmap-stat">
+                    <div class="roadmap-stat-value" id="roadmap-mastered">—</div>
+                    <div class="roadmap-stat-label">Mastered (≥70%)</div>
+                </div>
+                <div class="roadmap-stat">
+                    <div class="roadmap-stat-value" id="roadmap-progress">—</div>
+                    <div class="roadmap-stat-label">In progress</div>
+                </div>
+                <div class="roadmap-stat">
+                    <div class="roadmap-stat-value" id="roadmap-remaining">—</div>
+                    <div class="roadmap-stat-label">Not started</div>
+                </div>
+            </div>
+            <div class="roadmap-modules" id="roadmap-modules">
+                <div style="color:#52525b;font-size:13px;padding:12px;">Loading roadmap...</div>
+            </div>
+            <div id="roadmap-status"></div>
+        </div>
+
         <p class="section-label">Spec Coverage</p>
         {tree_html}
     </div>
+
+    <script>
+    const SUBJECT_ID = {subject_id};
+    const MODULE_PRIORITY = ['PHYS107','PHYS108','PHYS101','PHYS103','PHYS102','PHYS104','PHYS105','PHYS106','PHYS155'];
+
+    async function loadRoadmap() {{
+        try {{
+            const url = '/api/study-plan' + (SUBJECT_ID ? `?subject_id=${{SUBJECT_ID}}` : '');
+            const res = await fetch(url);
+            const data = await res.json();
+            if (!data.ok) throw new Error(data.error);
+
+            document.getElementById('roadmap-total').textContent = data.total_leaves;
+            document.getElementById('roadmap-mastered').textContent = data.mastered;
+            document.getElementById('roadmap-progress').textContent = data.in_progress;
+            document.getElementById('roadmap-remaining').textContent = data.not_started;
+
+            const modules = data.modules || [];
+            const sorted = MODULE_PRIORITY
+                .map(code => modules.find(m => m.code === code))
+                .filter(Boolean);
+            const remaining = modules.filter(m => !MODULE_PRIORITY.includes(m.code));
+            const allModules = [...sorted, ...remaining];
+
+            let html = '';
+            allModules.forEach((m, i) => {{
+                const pct = Math.round((m.score || 0) * 100);
+                const priority = i < 2 ? 'high' : i < 5 ? 'medium' : 'low';
+                const priorityLabel = priority === 'high' ? 'Priority' : priority === 'medium' ? 'Core' : 'Later';
+                html += `
+                    <div class="roadmap-module">
+                        <span class="roadmap-module-rank">${{i + 1}}</span>
+                        <div class="roadmap-module-info">
+                            <div class="roadmap-module-title">${{m.code}} — ${{m.title}}</div>
+                            <div class="roadmap-module-meta">
+                                <span class="roadmap-priority priority-${{priority}}">${{priorityLabel}}</span>
+                            </div>
+                        </div>
+                        <div class="roadmap-module-progress">
+                            <div class="roadmap-module-pct">${{pct}}%</div>
+                            <div class="roadmap-module-bar">
+                                <div class="roadmap-module-bar-fill" style="width:${{pct}}%"></div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }});
+            document.getElementById('roadmap-modules').innerHTML = html || '<div style="color:#52525b;font-size:13px;padding:12px;">No modules found.</div>';
+            updateRoadmapStatus(data);
+        }} catch (e) {{
+            document.getElementById('roadmap-modules').innerHTML = `<div style="color:#52525b;font-size:13px;padding:12px;">Failed to load: ${{e.message}}</div>`;
+        }}
+    }}
+
+    function updateRoadmapStatus(data) {{
+        const targetInput = document.getElementById('roadmap-target');
+        const hoursInput = document.getElementById('roadmap-hours');
+        const statusEl = document.getElementById('roadmap-status');
+
+        if (!targetInput.value) {{
+            const saved = localStorage.getItem('roadmap-target');
+            if (saved) targetInput.value = saved;
+            else {{
+                const d = new Date();
+                d.setMonth(d.getMonth() + 4);
+                targetInput.value = d.toISOString().split('T')[0];
+            }}
+        }}
+        const savedHours = localStorage.getItem('roadmap-hours');
+        if (savedHours) hoursInput.value = savedHours;
+
+        const target = new Date(targetInput.value);
+        const now = new Date();
+        const daysLeft = Math.max(0, Math.ceil((target - now) / (1000 * 60 * 60 * 24)));
+        const weeksLeft = Math.ceil(daysLeft / 7);
+        const hoursPerWeek = parseInt(hoursInput.value) || 20;
+        const totalHoursLeft = weeksLeft * hoursPerWeek;
+
+        const remaining = data.not_started + data.in_progress;
+        const hoursPerTopic = 3;
+        const hoursNeeded = remaining * hoursPerTopic;
+
+        let statusClass, statusText;
+        if (remaining === 0) {{
+            statusClass = 'status-on-track';
+            statusText = 'All topics covered! Keep reviewing to maintain mastery.';
+        }} else if (totalHoursLeft >= hoursNeeded) {{
+            statusClass = 'status-on-track';
+            statusText = `On track: ${{weeksLeft}} weeks left, ~${{totalHoursLeft}}h available for ${{remaining}} topics (${{hoursNeeded}}h needed at ~${{hoursPerTopic}}h/topic).`;
+        }} else if (totalHoursLeft >= hoursNeeded * 0.6) {{
+            statusClass = 'status-behind';
+            statusText = `Tight schedule: ${{weeksLeft}} weeks left, ~${{totalHoursLeft}}h available but ${{hoursNeeded}}h needed. Consider increasing hours or extending deadline.`;
+        }} else {{
+            statusClass = 'status-critical';
+            statusText = `Behind: Only ~${{totalHoursLeft}}h available for ${{remaining}} topics (${{hoursNeeded}}h needed). Increase hours/week or extend deadline.`;
+        }}
+        statusEl.innerHTML = `<div class="roadmap-status ${{statusClass}}">${{statusText}}</div>`;
+    }}
+
+    function updateRoadmap() {{
+        const target = document.getElementById('roadmap-target').value;
+        const hours = document.getElementById('roadmap-hours').value;
+        localStorage.setItem('roadmap-target', target);
+        localStorage.setItem('roadmap-hours', hours);
+        loadRoadmap();
+    }}
+
+    loadRoadmap();
+    </script>
 </body>
 </html>"""
 
@@ -909,7 +1396,7 @@ def _error_html(msg: str) -> str:
     return f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Error</title>
     <style>body{{background:#0a0a0a;color:#e4e4e7;font-family:Inter,sans-serif;padding:40px;}}</style>
-    </head><body><h2>PhysicsBot Dashboard</h2><p>{msg}</p></body></html>"""
+    </head><body><h2>UniPhys Dashboard</h2><p>{msg}</p></body></html>"""
 
 
 class DashboardHandler(SimpleHTTPRequestHandler):
@@ -919,10 +1406,17 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         return json.loads(body) if body else {}
 
     def _send_json(self, data: dict, status: int = 200):
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(data).encode())
+        except (BrokenPipeError, ConnectionResetError):
+            # Client closed the connection before we replied — common when a slow
+            # LLM call (lesson/derivation/drill generation) outlasts the browser's
+            # patience or the user navigates away. The work is done/cached; just
+            # don't crash the handler thread trying to write to a dead socket.
+            return
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -949,6 +1443,40 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.wfile.write(html.encode())
         elif path == "/notebook":
             self._handle_notebook(qs)
+        elif path == "/learn":
+            self._handle_learn(qs)
+        elif path == "/formulas":
+            self._handle_formulas(qs)
+        elif path == "/api/formulas":
+            self._handle_formulas_api(qs)
+        elif path == "/derive":
+            self._handle_derive_page(qs)
+        elif path == "/api/derive/start":
+            self._handle_derive_start(qs)
+        elif path == "/drill":
+            self._handle_drill_page(qs)
+        elif path == "/api/drill/start":
+            self._handle_drill_start(qs)
+        elif path == "/roadmap":
+            self._handle_roadmap(qs)
+        elif path == "/api/search":
+            self._handle_search(qs)
+        elif path == "/review":
+            self._handle_review(qs)
+        elif path == "/settings":
+            self._handle_settings_page()
+        elif path == "/api/settings":
+            self._handle_settings_get()
+        elif path == "/export":
+            self._handle_export_page(qs)
+        elif path == "/export/db":
+            self._handle_export_db()
+        elif path == "/export/notes":
+            self._handle_export_notes(qs)
+        elif path == "/export/progress":
+            self._handle_export_progress(qs)
+        elif path.startswith("/static/"):
+            self._handle_static(path)
         elif path == "/api/study/complete":
             self._handle_study_complete(qs)
         elif path == "/api/study/build-status":
@@ -961,6 +1489,37 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self._handle_papers(qs)
         elif path == "/api/model-options":
             self._handle_model_options()
+        elif path == "/api/study-plan":
+            self._handle_study_plan(qs)
+        elif path == "/api/subjects":
+            self._handle_subjects_api()
+        elif path == "/api/learn/topics":
+            self._handle_learn_topics(qs)
+        elif path == "/api/learn/pdfs":
+            self._handle_learn_pdfs(qs)
+        elif path.startswith("/api/learn/pdf/"):
+            tail = path[len("/api/learn/pdf/"):]
+            parts = tail.split("/", 1)
+            pdf_id = parts[0]
+            sub = parts[1] if len(parts) > 1 else ""
+            if sub == "meta":
+                self._handle_learn_pdf_meta(pdf_id)
+            elif sub == "":
+                self._handle_learn_pdf_serve(pdf_id)
+            else:
+                self.send_error(404)
+        elif path.startswith("/api/learn/lesson/"):
+            tail = path[len("/api/learn/lesson/"):]
+            parts = tail.split("/", 1)
+            topic_id = parts[0]
+            sub = parts[1] if len(parts) > 1 else ""
+            if sub == "":
+                self._handle_lesson_get(topic_id)
+            else:
+                self.send_error(404)
+        elif path.startswith("/api/learn/topic-detail/"):
+            topic_id = path[len("/api/learn/topic-detail/"):]
+            self._handle_topic_detail(topic_id)
         elif path == "/paper-pdf":
             self._handle_paper_pdf(qs)
         else:
@@ -986,6 +1545,42 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self._handle_mock_start()
         elif path == "/api/study/mock-submit":
             self._handle_mock_submit()
+        elif path == "/api/derive/grade-step":
+            self._handle_derive_grade_step()
+        elif path == "/api/derive/hint":
+            self._handle_derive_hint()
+        elif path == "/api/derive/finish":
+            self._handle_derive_finish()
+        elif path == "/api/drill/grade":
+            self._handle_drill_grade()
+        elif path == "/api/drill/finish":
+            self._handle_drill_finish()
+        elif path == "/api/drill/harvest":
+            self._handle_drill_harvest()
+        elif path == "/api/learn/toggle":
+            self._handle_learn_toggle()
+        elif path == "/api/learn/upload-pdf":
+            self._handle_learn_upload_pdf()
+        elif path == "/api/settings":
+            self._handle_settings_save()
+        elif path == "/api/review/mark":
+            self._handle_review_mark()
+        elif path.startswith("/api/learn/pdf/") and path.endswith("/page"):
+            pdf_id = path[len("/api/learn/pdf/"):-len("/page")]
+            self._handle_learn_pdf_page(pdf_id)
+        elif path.startswith("/api/learn/lesson/") and (path.endswith("/generate") or path.endswith("/regenerate")):
+            force = path.endswith("/regenerate")
+            suffix = "/regenerate" if force else "/generate"
+            topic_id = path[len("/api/learn/lesson/"):-len(suffix)]
+            self._handle_lesson_generate(topic_id, force=force)
+        else:
+            self.send_error(404)
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        if path.startswith("/api/learn/pdf/"):
+            pdf_id = path.split("/")[-1]
+            self._handle_learn_delete_pdf(pdf_id)
         else:
             self.send_error(404)
 
@@ -1025,6 +1620,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 except (TypeError, ValueError):
                     pass
             topic_ids = topic_ids or None
+            topic_mode = data.get("topic_mode", "weakest")
+            if topic_mode not in ("weakest", "random"):
+                topic_mode = "weakest"
 
             try:
                 n_new = int(data.get("n_new")) if data.get("n_new") is not None else None
@@ -1034,8 +1632,20 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 difficulty = int(data.get("difficulty", 3))
             except (TypeError, ValueError):
                 difficulty = 3
-            if difficulty not in (3, 4, 5, 6):
-                difficulty = 3
+            with connect() as _conn:
+                _subj_row = _conn.execute(
+                    "SELECT name FROM subjects WHERE id = ?", (subject_id,)
+                ).fetchone()
+            _is_uniphys = _subj_row and ("university" in _subj_row["name"].lower() or "liverpool" in _subj_row["name"].lower())
+            if _is_uniphys:
+                if difficulty not in (1, 2, 3, 4, 5):
+                    difficulty = 3
+            else:
+                if difficulty not in (3, 4, 5, 6):
+                    difficulty = 3
+            mode = data.get("mode", "computational")
+            if mode not in ("computational", "conceptual", "code", "mixed"):
+                mode = "computational"
             use_past_paper_style = bool(data.get("use_past_paper_style", True))
 
             provider = data.get("provider", "")
@@ -1057,14 +1667,20 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
             def worker():
                 try:
+                    effective_mode = mode
+                    if mode == "mixed":
+                        import random as _rnd
+                        effective_mode = _rnd.choice(["computational", "conceptual"])
                     sid = build_session(
                         subject_id,
                         topic_ids=topic_ids,
+                        topic_mode=topic_mode,
                         n_new=n_new,
                         difficulty=difficulty,
                         use_past_paper_style=use_past_paper_style,
                         progress_cb=progress_cb,
                         gen_model=gen_model,
+                        mode=effective_mode,
                     )
                     with _BUILDS_LOCK:
                         _BUILDS[build_id]["session_id"] = sid
@@ -1226,6 +1842,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             session_id = data.get("session_id")
             position = data.get("position")
             answer = data.get("answer", "").strip()
+            final_answer = (data.get("final_answer") or "").strip() or None
             time_spent = _parse_time_spent(data.get("time_spent_seconds"))
             if session_id is None or position is None:
                 self._send_json({"ok": False, "error": "Missing session_id or position"})
@@ -1240,7 +1857,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "Question not found in session"})
                 return
             question_id = row["question_id"]
-            result = grade_answer(question_id, answer)
+            result = grade_answer(question_id, answer, final_answer)
             record_attempt(
                 question_id=question_id,
                 session_id=session_id,
@@ -1387,7 +2004,69 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 "providers": [
                     {"id": "anthropic", "label": "Claude Sonnet 4.6", "model": "claude-sonnet-4-6"},
                     {"id": "anthropic", "label": "Claude Haiku 4.5", "model": "claude-haiku-4-5"},
+                    {"id": "claude-cli", "label": "Claude CLI — Sonnet 4.6", "model": "claude-sonnet-4-6"},
+                    {"id": "claude-cli", "label": "Claude CLI — Opus 4.7", "model": "claude-opus-4-7"},
                 ],
+            })
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_subjects_api(self):
+        try:
+            subjects = _get_subjects()
+            self._send_json({"ok": True, "subjects": subjects})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_study_plan(self, qs: dict):
+        try:
+            requested = qs.get("subject_id", [None])[0]
+            if requested is not None:
+                try:
+                    requested = int(requested)
+                except ValueError:
+                    requested = None
+            subject_id = self._resolve_subject_id(requested)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject"})
+                return
+            with connect() as conn:
+                modules = conn.execute(
+                    """
+                    SELECT t.code, t.title,
+                           COALESCE(m.score, 0.0) AS score,
+                           m.last_reviewed
+                    FROM topics t
+                    LEFT JOIN mastery m ON m.topic_id = t.id
+                    WHERE t.subject_id = ? AND t.depth = 0
+                    ORDER BY t.code
+                    """,
+                    (subject_id,),
+                ).fetchall()
+                leaves = conn.execute(
+                    """
+                    SELECT t.code, t.title,
+                           COALESCE(m.score, 0.0) AS score,
+                           m.last_reviewed
+                    FROM topics t
+                    LEFT JOIN mastery m ON m.topic_id = t.id
+                    WHERE t.subject_id = ? AND t.depth = 2
+                      AND COALESCE(t.content, '') != ''
+                    ORDER BY t.code
+                    """,
+                    (subject_id,),
+                ).fetchall()
+            total_leaves = len(leaves)
+            mastered = sum(1 for l in leaves if l["score"] >= 0.7)
+            in_progress = sum(1 for l in leaves if 0 < l["score"] < 0.7)
+            not_started = total_leaves - mastered - in_progress
+            self._send_json({
+                "ok": True,
+                "modules": [dict(m) for m in modules],
+                "total_leaves": total_leaves,
+                "mastered": mastered,
+                "in_progress": in_progress,
+                "not_started": not_started,
             })
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
@@ -1568,12 +2247,13 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
     def _handle_study_submit_stream(self):
         """Stream the grader's output as Server-Sent Events.
-        Body: {session_id, position, answer, time_spent_seconds?}."""
+        Body: {session_id, position, answer, final_answer?, time_spent_seconds?}."""
         try:
             data = self._read_json()
             session_id = data.get("session_id")
             position = data.get("position")
             answer = data.get("answer", "").strip()
+            final_answer = (data.get("final_answer") or "").strip() or None
             time_spent = _parse_time_spent(data.get("time_spent_seconds"))
             if session_id is None or position is None:
                 self._send_json({"ok": False, "error": "Missing session_id or position"})
@@ -1604,7 +2284,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
         try:
             final_result = None
-            for ev in grade_answer_stream(question_id, answer):
+            for ev in grade_answer_stream(question_id, answer, final_answer):
                 if "delta" in ev:
                     emit({"type": "delta", "text": ev["delta"]})
                 elif "final" in ev:
@@ -1621,7 +2301,12 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 time_spent_seconds=time_spent,
             )
             emit({"type": "final", **final_result})
+        except (BrokenPipeError, ConnectionResetError):
+            # Client closed the connection mid-grade — benign, stay quiet.
+            return
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             try:
                 emit({"type": "error", "message": str(e)})
             except Exception:
@@ -1701,7 +2386,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     """
                     SELECT a.question_id, a.user_answer, a.marks_awarded, a.total_marks,
                            a.sm2_grade, a.feedback, sq.position, sq.consolidation,
-                           q.text, q.markscheme, q.qnum, q.source, q.figure
+                           q.text, q.markscheme, q.qnum, q.source, q.figure, q.misconceptions
                     FROM session_questions sq
                     JOIN attempts a ON a.id = sq.attempt_id
                     JOIN questions q ON q.id = sq.question_id
@@ -1712,6 +2397,12 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 ).fetchall()
             attempts = []
             for r in rows:
+                misconceptions_val = None
+                if r["misconceptions"]:
+                    try:
+                        misconceptions_val = json.loads(r["misconceptions"])
+                    except (json.JSONDecodeError, TypeError):
+                        misconceptions_val = None
                 attempts.append({
                     "question_id": r["question_id"],
                     "position": r["position"],
@@ -1726,8 +2417,1365 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     "source": r["source"],
                     "consolidation": r["consolidation"] or "",
                     "figure": json.loads(r["figure"]) if r["figure"] else None,
+                    "misconceptions": misconceptions_val,
                 })
             self._send_json({"ok": True, "attempts": attempts})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_learn(self, qs: dict):
+        """Serve the learn tab page."""
+        try:
+            from .learn_html import get_learn_html
+            
+            requested = qs.get("subject", [None])[0]
+            if requested is None:
+                requested = qs.get("subject_id", [None])[0]
+            if requested is not None:
+                try:
+                    requested = int(requested)
+                except ValueError:
+                    requested = None
+            subject_id = self._resolve_subject_id(requested)
+            subjects = _get_subjects()
+            if subject_id is None or not subjects:
+                self.send_error(404, "No subject found")
+                return
+            subject = next((s for s in subjects if s["id"] == subject_id), subjects[0])
+            
+            with connect() as conn:
+                all_rows = conn.execute(
+                    """
+                    SELECT t.id, t.code, t.title, t.content, t.learned, t.depth, t.parent_id,
+                           m.score AS mastery_score, m.next_review AS next_review
+                    FROM topics t
+                    LEFT JOIN mastery m ON m.topic_id = t.id
+                    WHERE t.subject_id = ?
+                    ORDER BY t.depth, t.code, t.id
+                    """,
+                    (subject_id,)
+                ).fetchall()
+
+                pdfs = conn.execute(
+                    "SELECT id, filename, size, last_page FROM pdfs WHERE subject_id = ? ORDER BY uploaded_at DESC",
+                    (subject_id,)
+                ).fetchall()
+
+                lesson_topic_ids = {
+                    r["topic_id"]
+                    for r in conn.execute(
+                        """
+                        SELECT l.topic_id FROM lessons l
+                        JOIN topics t ON t.id = l.topic_id
+                        WHERE t.subject_id = ?
+                        """,
+                        (subject_id,),
+                    ).fetchall()
+                }
+
+            # Build nested tree: depth-0 modules -> depth-1 groups -> depth-2 leaves
+            by_id = {}
+            for r in all_rows:
+                by_id[r["id"]] = {
+                    "id": r["id"],
+                    "code": r["code"],
+                    "title": r["title"],
+                    "content": r["content"] or "",
+                    "depth": r["depth"],
+                    "learned": bool(r["learned"]),
+                    "mastery": float(r["mastery_score"] or 0.0),
+                    "has_lesson": r["id"] in lesson_topic_ids,
+                    "parent_id": r["parent_id"],
+                    "children": [],
+                }
+            roots = []
+            for node in by_id.values():
+                pid = node["parent_id"]
+                if pid and pid in by_id:
+                    by_id[pid]["children"].append(node)
+                elif node["depth"] == 0:
+                    roots.append(node)
+
+            pdf_list = [dict(p) for p in pdfs]
+            requested_topic = qs.get("topic", [None])[0]
+            try:
+                requested_topic = int(requested_topic) if requested_topic else None
+            except ValueError:
+                requested_topic = None
+
+            page = get_learn_html(
+                subject["name"], subject_id, subjects, roots, pdf_list,
+                initial_topic_id=requested_topic,
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(page.encode())
+        except Exception as e:
+            self.send_error(500, str(e))
+
+    def _build_topic_resources(self, content: str) -> str:
+        """Build HTML links for topic resources from content field."""
+        if not content:
+            return ""
+        
+        from .dashboard import _parse_textbook_refs, _feynman_url
+        
+        refs = _parse_textbook_refs(content)
+        links = []
+        
+        if refs.get("feynman"):
+            url = _feynman_url(refs["feynman"])
+            if url:
+                links.append(f'<a href="{url}" target="_blank">Feynman Lectures</a>')
+        
+        if refs.get("hrk"):
+            links.append(f'<span>HRK Ch. {refs["hrk"]}</span>')
+        
+        if refs.get("riley"):
+            links.append(f'<span>Riley {refs["riley"]}</span>')
+        
+        if refs.get("sadri"):
+            links.append(f'<span>Sadri {refs["sadri"]}</span>')
+        
+        if refs.get("boas"):
+            links.append(f'<span>Boas {refs["boas"]}</span>')
+        
+        return " | ".join(links)
+
+    def _handle_static(self, path: str):
+        """Serve static files from /static directory."""
+        try:
+            # Remove leading /static/
+            file_path = path[8:]  # Remove "/static/"
+            static_dir = config.ROOT / "static"
+            full_path = static_dir / file_path
+            
+            if not full_path.exists():
+                self.send_error(404, "File not found")
+                return
+            
+            # Determine content type
+            if file_path.endswith(".css"):
+                content_type = "text/css"
+            elif file_path.endswith(".js"):
+                content_type = "application/javascript"
+            else:
+                content_type = "application/octet-stream"
+            
+            with open(full_path, "rb") as f:
+                content = f.read()
+            
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+        except Exception as e:
+            self.send_error(500, str(e))
+
+    def _handle_learn_topics(self, qs: dict):
+        """Get all topics for a subject with learned status."""
+        try:
+            requested = qs.get("subject_id", [None])[0]
+            if requested is not None:
+                try:
+                    requested = int(requested)
+                except ValueError:
+                    requested = None
+            subject_id = self._resolve_subject_id(requested)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject found"})
+                return
+            
+            with connect() as conn:
+                topics = conn.execute(
+                    """
+                    SELECT t.id, t.code, t.title, t.content, t.learned,
+                           p.code as parent_code, p.title as parent_title
+                    FROM topics t
+                    LEFT JOIN topics p ON t.parent_id = p.id
+                    WHERE t.subject_id = ? AND t.depth = 2
+                    ORDER BY p.code, t.code
+                    """,
+                    (subject_id,)
+                ).fetchall()
+            
+            topic_list = []
+            for t in topics:
+                resources = self._build_topic_resources(t["content"])
+                topic_list.append({
+                    "id": t["id"],
+                    "title": t["title"],
+                    "module": t["parent_title"] or "Other",
+                    "learned": t["learned"],
+                    "resources": resources
+                })
+            
+            self._send_json({"ok": True, "topics": topic_list})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_learn_toggle(self):
+        """Toggle learned status for a topic."""
+        try:
+            data = self._read_json()
+            topic_id = data.get("topic_id")
+            learned = data.get("learned", False)
+            
+            if topic_id is None:
+                self._send_json({"ok": False, "error": "Missing topic_id"})
+                return
+            
+            with connect() as conn:
+                conn.execute(
+                    "UPDATE topics SET learned = ? WHERE id = ?",
+                    (1 if learned else 0, topic_id)
+                )
+                conn.commit()
+            
+            self._send_json({"ok": True})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_learn_pdfs(self, qs: dict):
+        """Get all PDFs for a subject."""
+        try:
+            requested = qs.get("subject_id", [None])[0]
+            if requested is not None:
+                try:
+                    requested = int(requested)
+                except ValueError:
+                    requested = None
+            subject_id = self._resolve_subject_id(requested)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject found"})
+                return
+            
+            with connect() as conn:
+                pdfs = conn.execute(
+                    "SELECT id, filename, size, uploaded_at FROM pdfs WHERE subject_id = ? ORDER BY uploaded_at DESC",
+                    (subject_id,)
+                ).fetchall()
+            
+            pdf_list = [dict(p) for p in pdfs]
+            self._send_json({"ok": True, "pdfs": pdf_list})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_learn_upload_pdf(self):
+        """Upload PDF files for a subject."""
+        try:
+            content_type = self.headers.get("Content-Type", "")
+            if "multipart/form-data" not in content_type:
+                self._send_json({"ok": False, "error": "Expected multipart/form-data"})
+                return
+            
+            # Parse multipart form data manually (cgi module removed in Python 3.13)
+            import email.parser
+            from email import policy
+            
+            content_length = int(self.headers.get("Content-Length", 0))
+            if content_length > MAX_UPLOAD_BYTES:
+                self._send_json({
+                    "ok": False,
+                    "error": f"Upload too large (max {MAX_UPLOAD_BYTES // (1024 * 1024)} MB)",
+                })
+                return
+            body = self.rfile.read(content_length)
+            
+            # Parse boundary from content-type
+            boundary = None
+            for part in content_type.split(";"):
+                part = part.strip()
+                if part.startswith("boundary="):
+                    boundary = part[9:].strip('"')
+                    break
+            
+            if not boundary:
+                self._send_json({"ok": False, "error": "No boundary in content-type"})
+                return
+            
+            # Split by boundary
+            parts = body.split(f"--{boundary}".encode())
+            
+            subject_id = None
+            uploaded = []
+            
+            for part in parts[1:]:  # Skip first empty part
+                if part.strip() == b"--" or not part.strip():
+                    continue
+                
+                # Split headers and content
+                if b"\r\n\r\n" in part:
+                    headers_bytes, content = part.split(b"\r\n\r\n", 1)
+                else:
+                    continue
+                
+                # Parse headers
+                headers_str = headers_bytes.decode("utf-8", errors="ignore")
+                
+                # Extract field name and filename
+                field_name = None
+                filename = None
+                for line in headers_str.split("\r\n"):
+                    if line.lower().startswith("content-disposition:"):
+                        # Parse content-disposition
+                        for param in line.split(";"):
+                            param = param.strip()
+                            if param.startswith("name="):
+                                field_name = param[5:].strip('"')
+                            elif param.startswith("filename="):
+                                filename = param[9:].strip('"')
+                
+                # Remove trailing boundary marker from content
+                if content.endswith(b"\r\n"):
+                    content = content[:-2]
+                
+                if field_name == "subject_id":
+                    subject_id = int(content.decode("utf-8").strip())
+                elif field_name == "pdfs" and filename:
+                    if subject_id is None:
+                        continue
+
+                    # Sanitize: strip any directory components to block path traversal
+                    # (e.g. "../../etc/passwd"), and only accept PDFs.
+                    safe_name = Path(filename).name
+                    if not safe_name or not safe_name.lower().endswith(".pdf"):
+                        continue
+
+                    # Create PDF directory
+                    pdf_dir = config.DATA_DIR / "pdfs" / str(subject_id)
+                    pdf_dir.mkdir(parents=True, exist_ok=True)
+
+                    # Save file
+                    filepath = pdf_dir / safe_name
+                    with open(filepath, "wb") as f:
+                        f.write(content)
+
+                    # Get file size
+                    size = filepath.stat().st_size
+
+                    # Insert into database
+                    with connect() as conn:
+                        conn.execute(
+                            "INSERT INTO pdfs (subject_id, filename, filepath, size) VALUES (?, ?, ?, ?)",
+                            (subject_id, safe_name, str(filepath), size)
+                        )
+                        conn.commit()
+
+                    uploaded.append(safe_name)
+            
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "Missing subject_id"})
+                return
+            
+            self._send_json({"ok": True, "uploaded": uploaded})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_review(self, qs: dict):
+        try:
+            from .review_html import get_review_html
+            from datetime import date, timedelta
+            requested = qs.get("subject", [None])[0] or qs.get("subject_id", [None])[0]
+            try:
+                requested = int(requested) if requested else None
+            except ValueError:
+                requested = None
+            subject_id = self._resolve_subject_id(requested)
+            subjects = _get_subjects()
+            if subject_id is None or not subjects:
+                self.send_error(404, "No subject found")
+                return
+            subject = next((s for s in subjects if s["id"] == subject_id), subjects[0])
+
+            with connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT t.id AS topic_id, t.title, m.next_review, m.ease, m.interval_days
+                    FROM mastery m JOIN topics t ON t.id = m.topic_id
+                    WHERE t.subject_id = ? AND m.next_review IS NOT NULL
+                    """,
+                    (subject_id,),
+                ).fetchall()
+
+            today = date.today()
+            in_seven = today + timedelta(days=7)
+            due = {"overdue": [], "today": [], "this_week": []}
+            for r in rows:
+                try:
+                    nr = date.fromisoformat((r["next_review"] or "").split("T")[0])
+                except ValueError:
+                    continue
+                item = {
+                    "topic_id": r["topic_id"],
+                    "title": r["title"],
+                    "next_review": nr.isoformat(),
+                    "ease": r["ease"] or 2.5,
+                    "interval_days": r["interval_days"] or 0,
+                }
+                if nr < today:
+                    due["overdue"].append(item)
+                elif nr == today:
+                    due["today"].append(item)
+                elif nr <= in_seven:
+                    due["this_week"].append(item)
+            for k in due:
+                due[k].sort(key=lambda x: x["next_review"])
+
+            from . import practice as _practice
+            practice_due = _practice.due_items(subject_id, limit=40)
+
+            page = get_review_html(subject["name"], subject_id, subjects, due, practice_due)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(page.encode())
+        except Exception as e:
+            self.send_error(500, str(e))
+
+    def _handle_review_mark(self):
+        """Bump next_review forward without a session — equivalent to a 'soft' SM-2 review."""
+        try:
+            from datetime import date, timedelta
+            data = self._read_json() or {}
+            topic_id = int(data.get("topic_id"))
+            with connect() as conn:
+                row = conn.execute(
+                    "SELECT interval_days, ease FROM mastery WHERE topic_id = ?",
+                    (topic_id,),
+                ).fetchone()
+                if not row:
+                    self._send_json({"ok": False, "error": "No mastery row"})
+                    return
+                new_interval = max(int(row["interval_days"] or 0) + 1, 3)
+                next_review = (date.today() + timedelta(days=new_interval)).isoformat()
+                conn.execute(
+                    "UPDATE mastery SET interval_days = ?, next_review = ?, last_reviewed = ? WHERE topic_id = ?",
+                    (new_interval, next_review, date.today().isoformat(), topic_id),
+                )
+                conn.commit()
+            self._send_json({"ok": True, "next_review": next_review})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_settings_page(self):
+        try:
+            from .settings_html import get_settings_html
+            with connect() as conn:
+                rows = conn.execute("SELECT key, value FROM settings").fetchall()
+            values = {r["key"]: r["value"] for r in rows}
+            page = get_settings_html(values)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(page.encode())
+        except Exception as e:
+            self.send_error(500, str(e))
+
+    def _handle_settings_get(self):
+        try:
+            with connect() as conn:
+                rows = conn.execute("SELECT key, value FROM settings").fetchall()
+            self._send_json({"ok": True, "values": {r["key"]: r["value"] for r in rows}})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_settings_save(self):
+        try:
+            data = self._read_json() or {}
+            with connect() as conn:
+                for k, v in data.items():
+                    conn.execute(
+                        "INSERT INTO settings(key, value) VALUES(?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (str(k), str(v)),
+                    )
+                conn.commit()
+            self._send_json({"ok": True})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_export_page(self, qs: dict):
+        requested = qs.get("subject", [None])[0]
+        try:
+            subj_id = int(requested) if requested else (self._resolve_subject_id(None) or 0)
+        except ValueError:
+            subj_id = self._resolve_subject_id(None) or 0
+        page = f"""<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Export — UniPhys</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+*, *::before, *::after {{ margin:0; padding:0; box-sizing:border-box; }}
+body {{ font-family:'Inter',sans-serif; background:#0a0a0a; color:#e4e4e7;
+    min-height:100vh; padding:40px 24px; line-height:1.55; }}
+.container {{ max-width:560px; margin:0 auto; }}
+h1 {{ font-size:20px; font-weight:600; margin-bottom:8px; }}
+p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
+.row {{ background:rgba(255,255,255,0.02); border:1px solid rgba(255,255,255,0.06);
+    border-radius:8px; padding:14px 16px; margin-bottom:10px;
+    display:flex; justify-content:space-between; align-items:center; gap:12px; }}
+.row h3 {{ font-size:14px; font-weight:600; }}
+.row p {{ font-size:12px; color:#71717a; margin-top:2px; }}
+.btn {{ display:inline-flex; align-items:center; padding:8px 14px; border-radius:6px;
+    border:1px solid #6366f1; background:#6366f1; color:#fff; font-size:13px;
+    font-family:inherit; text-decoration:none; }}
+.nav {{ margin-top:24px; }}
+.nav a {{ color:#71717a; font-size:12px; margin-right:14px; text-decoration:none; }}
+.nav a:hover {{ color:#e4e4e7; }}
+</style></head><body>
+<div class="container">
+<h1>Export</h1>
+<p class="lead">Download your study data. Use these for backups or to migrate to another machine.</p>
+<div class="row"><div><h3>Database</h3><p>Full SQLite file (topics, attempts, mastery, lessons, formulas).</p></div>
+    <a class="btn" href="/export/db">Download .db</a></div>
+<div class="row"><div><h3>Notes (Markdown)</h3><p>All consolidation notes grouped by topic.</p></div>
+    <a class="btn" href="/export/notes?subject={subj_id}">Download .md</a></div>
+<div class="row"><div><h3>Progress (JSON)</h3><p>Attempts, mastery scores, lesson cache.</p></div>
+    <a class="btn" href="/export/progress?subject={subj_id}">Download .json</a></div>
+<div class="nav">
+    <a href="/">Dashboard</a> <a href="/learn">Learn</a>
+    <a href="/study">Study</a> <a href="/review">Review</a>
+    <a href="/settings">Settings</a>
+</div>
+</div></body></html>"""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(page.encode())
+
+    def _handle_export_db(self):
+        try:
+            from .config import DB_PATH
+            data = Path(DB_PATH).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-sqlite3")
+            self.send_header("Content-Disposition", 'attachment; filename="studybot.db"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except Exception as e:
+            self.send_error(500, str(e))
+
+    def _handle_export_notes(self, qs: dict):
+        try:
+            requested = qs.get("subject", [None])[0]
+            try:
+                requested = int(requested) if requested else None
+            except ValueError:
+                requested = None
+            subject_id = self._resolve_subject_id(requested)
+            with connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT t.title AS topic_title, t.code,
+                           sq.consolidation, s.completed_at, q.text
+                    FROM session_questions sq
+                    JOIN questions q ON q.id = sq.question_id
+                    JOIN sessions s ON s.id = sq.session_id
+                    LEFT JOIN question_topics qt ON qt.question_id = q.id
+                    LEFT JOIN topics t ON t.id = qt.topic_id
+                    WHERE s.subject_id = ? AND sq.consolidation IS NOT NULL AND sq.consolidation != ''
+                    ORDER BY t.code, s.completed_at
+                    """,
+                    (subject_id,),
+                ).fetchall()
+            grouped: dict[str, list] = {}
+            for r in rows:
+                key = f"{r['code'] or ''} {r['topic_title'] or 'Untagged'}".strip()
+                grouped.setdefault(key, []).append(r)
+            buf = ["# UniPhys consolidation notes\n"]
+            for topic in sorted(grouped):
+                buf.append(f"\n## {topic}\n")
+                for r in grouped[topic]:
+                    when = (r["completed_at"] or "").split("T")[0]
+                    buf.append(f"\n**{when}** — _{(r['text'] or '')[:160]}_\n\n{r['consolidation']}\n")
+            body = "".join(buf).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="uniphys-notes.md"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except Exception as e:
+            self.send_error(500, str(e))
+
+    def _handle_export_progress(self, qs: dict):
+        try:
+            requested = qs.get("subject", [None])[0]
+            try:
+                requested = int(requested) if requested else None
+            except ValueError:
+                requested = None
+            subject_id = self._resolve_subject_id(requested)
+            with connect() as conn:
+                attempts = [dict(r) for r in conn.execute(
+                    """
+                    SELECT a.* FROM attempts a
+                    JOIN questions q ON q.id = a.question_id
+                    WHERE q.subject_id = ?
+                    """,
+                    (subject_id,)).fetchall()]
+                mastery = [dict(r) for r in conn.execute(
+                    """
+                    SELECT m.* FROM mastery m
+                    JOIN topics t ON t.id = m.topic_id
+                    WHERE t.subject_id = ?
+                    """,
+                    (subject_id,)).fetchall()]
+                lessons = [dict(r) for r in conn.execute(
+                    """
+                    SELECT l.* FROM lessons l
+                    JOIN topics t ON t.id = l.topic_id
+                    WHERE t.subject_id = ?
+                    """,
+                    (subject_id,)).fetchall()]
+            payload = json.dumps({
+                "subject_id": subject_id,
+                "exported_at": datetime.now(timezone.utc).isoformat(),
+                "attempts": attempts,
+                "mastery": mastery,
+                "lessons": lessons,
+            }, indent=2).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="uniphys-progress.json"')
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        except Exception as e:
+            self.send_error(500, str(e))
+
+    def _handle_search(self, qs: dict):
+        """Global search across topics, lessons, formulas, notes, questions, PDFs."""
+        try:
+            q = (qs.get("q", [""])[0] or "").strip()
+            if not q:
+                self._send_json({"ok": True, "groups": {}})
+                return
+            requested = qs.get("subject", [None])[0] or qs.get("subject_id", [None])[0]
+            try:
+                requested = int(requested) if requested else None
+            except ValueError:
+                requested = None
+            subject_id = self._resolve_subject_id(requested)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject"})
+                return
+
+            like = f"%{q}%"
+            groups: dict[str, list] = {}
+
+            with connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, title, code FROM topics
+                    WHERE subject_id = ? AND (title LIKE ? OR content LIKE ? OR code LIKE ?)
+                    LIMIT 8
+                    """,
+                    (subject_id, like, like, like),
+                ).fetchall()
+                if rows:
+                    groups["topics"] = [
+                        {"title": f"{r['code']} {r['title']}", "url": f"/learn?subject={subject_id}&topic={r['id']}", "snippet": ""}
+                        for r in rows
+                    ]
+
+                rows = conn.execute(
+                    """
+                    SELECT l.topic_id, t.title, t.code,
+                           substr(l.concept_md, 1, 140) AS snippet
+                    FROM lessons l JOIN topics t ON t.id = l.topic_id
+                    WHERE t.subject_id = ? AND (l.concept_md LIKE ? OR l.worked_examples_md LIKE ?)
+                    LIMIT 8
+                    """,
+                    (subject_id, like, like),
+                ).fetchall()
+                if rows:
+                    groups["lessons"] = [
+                        {"title": f"{r['code']} {r['title']}", "url": f"/learn?subject={subject_id}&topic={r['topic_id']}", "snippet": r["snippet"] or ""}
+                        for r in rows
+                    ]
+
+                rows = conn.execute(
+                    """
+                    SELECT f.id, f.topic_id, f.name, f.latex, t.title
+                    FROM formulas f JOIN topics t ON t.id = f.topic_id
+                    WHERE t.subject_id = ? AND (f.name LIKE ? OR f.latex LIKE ? OR f.vars_json LIKE ?)
+                    LIMIT 8
+                    """,
+                    (subject_id, like, like, like),
+                ).fetchall()
+                if rows:
+                    groups["formulas"] = [
+                        {"title": r["name"], "url": f"/formulas?subject={subject_id}#f{r['id']}", "snippet": r["title"]}
+                        for r in rows
+                    ]
+
+                rows = conn.execute(
+                    """
+                    SELECT sq.session_id, sq.consolidation, q.text
+                    FROM session_questions sq
+                    JOIN questions q ON q.id = sq.question_id
+                    JOIN sessions s ON s.id = sq.session_id
+                    WHERE s.subject_id = ? AND sq.consolidation IS NOT NULL AND sq.consolidation LIKE ?
+                    ORDER BY s.completed_at DESC
+                    LIMIT 8
+                    """,
+                    (subject_id, like),
+                ).fetchall()
+                if rows:
+                    groups["notes"] = [
+                        {"title": (r["consolidation"] or "")[:80], "url": f"/notebook?subject={subject_id}", "snippet": (r["text"] or "")[:120]}
+                        for r in rows
+                    ]
+
+                rows = conn.execute(
+                    """
+                    SELECT id, qnum, substr(text, 1, 140) AS snippet
+                    FROM questions
+                    WHERE subject_id = ? AND text LIKE ?
+                    ORDER BY created_at DESC
+                    LIMIT 8
+                    """,
+                    (subject_id, like),
+                ).fetchall()
+                if rows:
+                    groups["questions"] = [
+                        {"title": f"Q {r['qnum'] or r['id']}", "url": f"/study?subject={subject_id}", "snippet": r["snippet"] or ""}
+                        for r in rows
+                    ]
+
+                rows = conn.execute(
+                    "SELECT id, filename FROM pdfs WHERE subject_id = ? AND filename LIKE ? LIMIT 8",
+                    (subject_id, like),
+                ).fetchall()
+                if rows:
+                    groups["pdfs"] = [
+                        {"title": r["filename"], "url": f"/learn?subject={subject_id}", "snippet": ""}
+                        for r in rows
+                    ]
+
+            self._send_json({"ok": True, "groups": groups})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_roadmap(self, qs: dict):
+        try:
+            from .roadmap_html import get_roadmap_html
+            from datetime import date, timedelta
+
+            requested = qs.get("subject", [None])[0] or qs.get("subject_id", [None])[0]
+            try:
+                requested = int(requested) if requested else None
+            except ValueError:
+                requested = None
+            subject_id = self._resolve_subject_id(requested)
+            subjects = _get_subjects()
+            if subject_id is None or not subjects:
+                self.send_error(404, "No subject found")
+                return
+            subject = next((s for s in subjects if s["id"] == subject_id), subjects[0])
+
+            with connect() as conn:
+                module_rows = conn.execute(
+                    "SELECT id, code, title FROM topics WHERE subject_id = ? AND depth = 0 ORDER BY code",
+                    (subject_id,),
+                ).fetchall()
+
+                leaf_rows = conn.execute(
+                    """
+                    SELECT t.id, t.title, t.code, t.parent_id,
+                           m.score AS score, m.next_review,
+                           pg.parent_id AS module_id
+                    FROM topics t
+                    LEFT JOIN mastery m ON m.topic_id = t.id
+                    LEFT JOIN topics pg ON pg.id = t.parent_id
+                    WHERE t.subject_id = ? AND t.depth = 2
+                    """,
+                    (subject_id,),
+                ).fetchall()
+
+            module_titles = {m["id"]: m["code"] + (" — " + m["title"].split(" — ")[-1] if " — " in m["title"] else "") for m in module_rows}
+
+            mod_stats: dict[int, dict] = {
+                m["id"]: {"name": module_titles[m["id"]], "mastered": 0, "in_progress": 0, "not_started": 0, "total": 0, "scores": []}
+                for m in module_rows
+            }
+            for r in leaf_rows:
+                mid = r["module_id"]
+                if mid not in mod_stats:
+                    continue
+                s = float(r["score"] or 0.0)
+                mod_stats[mid]["total"] += 1
+                mod_stats[mid]["scores"].append(s)
+                if s >= 0.7:
+                    mod_stats[mid]["mastered"] += 1
+                elif s > 0:
+                    mod_stats[mid]["in_progress"] += 1
+                else:
+                    mod_stats[mid]["not_started"] += 1
+
+            modules = []
+            for mid, stats in mod_stats.items():
+                avg = (sum(stats["scores"]) / len(stats["scores"]) * 100) if stats["scores"] else 0.0
+                modules.append({
+                    "id": mid,
+                    "name": stats["name"],
+                    "mastered": stats["mastered"],
+                    "in_progress": stats["in_progress"],
+                    "not_started": stats["not_started"],
+                    "total": stats["total"],
+                    "mastery_pct": avg,
+                })
+            modules.sort(key=lambda m: m["mastery_pct"])  # weakest first
+
+            # 5 weakest leaves with any score (skip not-started so we recommend "almost there")
+            weakest_candidates = sorted(
+                [r for r in leaf_rows if (r["score"] or 0) > 0],
+                key=lambda r: r["score"] or 0,
+            )[:5]
+            weakest = [
+                {
+                    "topic_id": r["id"],
+                    "title": r["title"],
+                    "mastery_pct": (r["score"] or 0) * 100,
+                    "module": module_titles.get(r["module_id"], ""),
+                }
+                for r in weakest_candidates
+            ]
+
+            today = date.today()
+            in_seven = today + timedelta(days=7)
+            review_groups = {"overdue": [], "today": [], "this_week": []}
+            for r in leaf_rows:
+                nr = r["next_review"]
+                if not nr:
+                    continue
+                try:
+                    nr_date = date.fromisoformat((nr or "").split("T")[0])
+                except ValueError:
+                    continue
+                item = {"topic_id": r["id"], "title": r["title"], "next_review": nr_date.isoformat()}
+                if nr_date < today:
+                    review_groups["overdue"].append(item)
+                elif nr_date == today:
+                    review_groups["today"].append(item)
+                elif nr_date <= in_seven:
+                    review_groups["this_week"].append(item)
+            for k in review_groups:
+                review_groups[k].sort(key=lambda x: x["next_review"])
+
+            from . import practice as _practice
+            practice_counts = _practice.counts_by_kind(subject_id)
+            page = get_roadmap_html(subject["name"], subject_id, subjects, modules, weakest, review_groups, practice_counts)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(page.encode())
+        except Exception as e:
+            self.send_error(500, str(e))
+
+    def _handle_formulas(self, qs: dict):
+        try:
+            from .formulas_html import get_formulas_html
+            requested = qs.get("subject", [None])[0] or qs.get("subject_id", [None])[0]
+            try:
+                requested = int(requested) if requested else None
+            except ValueError:
+                requested = None
+            subject_id = self._resolve_subject_id(requested)
+            subjects = _get_subjects()
+            if subject_id is None or not subjects:
+                self.send_error(404, "No subject found")
+                return
+            subject = next((s for s in subjects if s["id"] == subject_id), subjects[0])
+
+            with connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT f.id, f.topic_id, f.name, f.latex, f.vars_json,
+                           t.title AS topic_title, t.code AS topic_code,
+                           pg.title AS group_title, pm.code AS module_code
+                    FROM formulas f
+                    JOIN topics t ON t.id = f.topic_id
+                    LEFT JOIN topics pg ON pg.id = t.parent_id
+                    LEFT JOIN topics pm ON pm.id = pg.parent_id
+                    WHERE t.subject_id = ?
+                    ORDER BY pm.code, pg.code, t.code, f.id
+                    """,
+                    (subject_id,),
+                ).fetchall()
+
+            formulas = []
+            for r in rows:
+                vars_obj = {}
+                try:
+                    vars_obj = json.loads(r["vars_json"] or "{}")
+                except Exception:
+                    pass
+                formulas.append({
+                    "id": r["id"],
+                    "topic_id": r["topic_id"],
+                    "topic_title": r["topic_title"],
+                    "module": r["module_code"] or r["group_title"] or "Other",
+                    "name": r["name"],
+                    "latex": r["latex"],
+                    "vars": vars_obj,
+                })
+
+            page = get_formulas_html(subject["name"], subject_id, subjects, formulas)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(page.encode())
+        except Exception as e:
+            self.send_error(500, str(e))
+
+    def _handle_formulas_api(self, qs: dict):
+        try:
+            requested = qs.get("subject", [None])[0] or qs.get("subject_id", [None])[0]
+            try:
+                requested = int(requested) if requested else None
+            except ValueError:
+                requested = None
+            subject_id = self._resolve_subject_id(requested)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject"})
+                return
+            with connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT f.id, f.topic_id, f.name, f.latex, f.vars_json,
+                           t.title AS topic_title
+                    FROM formulas f
+                    JOIN topics t ON t.id = f.topic_id
+                    WHERE t.subject_id = ?
+                    ORDER BY t.code, f.id
+                    """,
+                    (subject_id,),
+                ).fetchall()
+            out = []
+            for r in rows:
+                try:
+                    vars_obj = json.loads(r["vars_json"] or "{}")
+                except Exception:
+                    vars_obj = {}
+                out.append({
+                    "id": r["id"],
+                    "topic_id": r["topic_id"],
+                    "topic_title": r["topic_title"],
+                    "name": r["name"],
+                    "latex": r["latex"],
+                    "vars": vars_obj,
+                })
+            self._send_json({"ok": True, "formulas": out})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    # ---------- Derivation Trainer ----------
+
+    def _handle_derive_page(self, qs: dict):
+        try:
+            from .derive_html import get_derive_html
+            requested = qs.get("subject", [None])[0] or qs.get("subject_id", [None])[0]
+            try:
+                requested = int(requested) if requested else None
+            except ValueError:
+                requested = None
+            subject_id = self._resolve_subject_id(requested)
+            try:
+                formula_id = int(qs.get("formula", [None])[0])
+            except (TypeError, ValueError):
+                self.send_error(400, "Missing formula id")
+                return
+            subjects = _get_subjects()
+            subject = next((s for s in subjects if s["id"] == subject_id), (subjects[0] if subjects else {"name": "UniPhys"}))
+            page = get_derive_html(subject["name"], subject_id or 0, formula_id)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(page.encode())
+        except Exception as e:
+            self.send_error(500, str(e))
+
+    def _handle_derive_start(self, qs: dict):
+        """Ensure a derivation exists for the formula and return its public view (no answers)."""
+        try:
+            from . import derive
+            formula_id = int(qs.get("formula", [None])[0])
+            item = derive.get_or_generate(formula_id)
+            self._send_json({"ok": True, **derive.public_view(item)})
+        except (TypeError, ValueError):
+            self._send_json({"ok": False, "error": "Missing or invalid formula id"})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_derive_grade_step(self):
+        try:
+            from . import derive, practice
+            data = self._read_json()
+            item = practice.get_item(int(data["item_id"]))
+            if not item:
+                self._send_json({"ok": False, "error": "Derivation not found"})
+                return
+            result = derive.grade_step(item, int(data["step_index"]), data.get("answer", ""))
+            self._send_json({"ok": True, **result})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_derive_hint(self):
+        try:
+            from . import derive, practice
+            data = self._read_json()
+            item = practice.get_item(int(data["item_id"]))
+            if not item:
+                self._send_json({"ok": False, "error": "Derivation not found"})
+                return
+            self._send_json(derive.hint(item, int(data["step_index"]), int(data.get("level", 1))))
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_derive_finish(self):
+        try:
+            from . import derive
+            data = self._read_json()
+            result = derive.record_completion(
+                int(data["item_id"]),
+                correct=int(data.get("correct", 0)),
+                total=int(data.get("total", 1)),
+                hints_used=int(data.get("hints_used", 0)),
+            )
+            self._send_json({"ok": True, **result})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    # ---------- Misconception + sanity-check drills ----------
+
+    def _handle_drill_page(self, qs: dict):
+        try:
+            from .drill_html import get_drill_html
+            requested = qs.get("subject", [None])[0] or qs.get("subject_id", [None])[0]
+            try:
+                requested = int(requested) if requested else None
+            except ValueError:
+                requested = None
+            subject_id = self._resolve_subject_id(requested)
+            subjects = _get_subjects()
+            subject = next((s for s in subjects if s["id"] == subject_id), (subjects[0] if subjects else {"name": "UniPhys"}))
+            page = get_drill_html(subject["name"], subject_id or 0)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(page.encode())
+        except Exception as e:
+            self.send_error(500, str(e))
+
+    def _handle_drill_start(self, qs: dict):
+        """Load an existing drill item, or generate a sanity-check for a formula."""
+        try:
+            from . import drills, practice
+            item_param = qs.get("item", [None])[0]
+            if item_param:
+                item = practice.get_item(int(item_param))
+                if not item:
+                    self._send_json({"ok": False, "error": "Drill not found"})
+                    return
+            else:
+                kind = qs.get("kind", [None])[0]
+                formula = qs.get("formula", [None])[0]
+                if kind == "sanity_check" and formula:
+                    item = drills.generate_sanity_check(int(formula))
+                else:
+                    self._send_json({"ok": False, "error": "Missing item or kind+formula"})
+                    return
+            self._send_json({"ok": True, **drills.public_view(item)})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_drill_grade(self):
+        try:
+            from . import drills, practice
+            data = self._read_json()
+            item = practice.get_item(int(data["item_id"]))
+            if not item:
+                self._send_json({"ok": False, "error": "Drill not found"})
+                return
+            self._send_json(drills.grade_part(item, int(data["part_index"]), data.get("answer", "")))
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_drill_finish(self):
+        try:
+            from . import drills
+            data = self._read_json()
+            grades = [int(g) for g in (data.get("grades") or [])]
+            res = drills.record_completion(int(data["item_id"]), grades=grades)
+            self._send_json({"ok": True, **res})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_drill_harvest(self):
+        """Scan the student's error history and (re)build misconception drill cards."""
+        try:
+            from . import drills
+            data = self._read_json()
+            requested = data.get("subject_id") or data.get("subject")
+            try:
+                requested = int(requested) if requested is not None else None
+            except (TypeError, ValueError):
+                requested = None
+            subject_id = self._resolve_subject_id(requested)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject"})
+                return
+            created = drills.harvest_misconceptions(subject_id)
+            self._send_json({"ok": True, "created": created})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_lesson_get(self, topic_id: str):
+        """Return the cached lesson for a topic (or {ok: true, lesson: null})."""
+        try:
+            tid = int(topic_id)
+            from . import lesson_gen
+            lesson = lesson_gen.get_lesson(tid)
+            self._send_json({"ok": True, "lesson": lesson})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_lesson_generate(self, topic_id: str, *, force: bool):
+        """Generate (or regenerate) a lesson via Claude CLI; blocking."""
+        try:
+            tid = int(topic_id)
+            data = {}
+            try:
+                data = self._read_json() or {}
+            except Exception:
+                pass
+            model = data.get("model") if isinstance(data, dict) else None
+            from . import lesson_gen
+            lesson = lesson_gen.generate_lesson(tid, model=model, force=force)
+            self._send_json({"ok": True, "lesson": lesson})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_topic_detail(self, topic_id: str):
+        """Bundle right-rail data: parsed refs, prerequisites, recent attempts, notes, PDFs."""
+        try:
+            tid = int(topic_id)
+            with connect() as conn:
+                topic = conn.execute(
+                    "SELECT id, code, title, parent_id, content, subject_id, depth FROM topics WHERE id = ?",
+                    (tid,),
+                ).fetchone()
+                if not topic:
+                    self._send_json({"ok": False, "error": "Topic not found"})
+                    return
+                parent = None
+                if topic["parent_id"]:
+                    p = conn.execute(
+                        "SELECT id, code, title FROM topics WHERE id = ?", (topic["parent_id"],),
+                    ).fetchone()
+                    if p:
+                        parent = {"id": p["id"], "code": p["code"], "title": p["title"]}
+                siblings = []
+                if topic["parent_id"]:
+                    sib_rows = conn.execute(
+                        "SELECT id, code, title FROM topics WHERE parent_id = ? AND id != ? ORDER BY id",
+                        (topic["parent_id"], tid),
+                    ).fetchall()
+                    siblings = [{"id": r["id"], "code": r["code"], "title": r["title"]} for r in sib_rows]
+
+                mastery_row = conn.execute(
+                    "SELECT score, ease, interval_days, repetitions, last_reviewed, next_review "
+                    "FROM mastery WHERE topic_id = ?",
+                    (tid,),
+                ).fetchone()
+                mastery = dict(mastery_row) if mastery_row else None
+
+                attempt_rows = conn.execute(
+                    """
+                    SELECT a.id, a.answered_at, a.marks_awarded, a.total_marks, a.sm2_grade,
+                           q.text AS question_text
+                    FROM attempts a
+                    JOIN question_topics qt ON qt.question_id = a.question_id
+                    JOIN questions q ON q.id = a.question_id
+                    WHERE qt.topic_id = ?
+                    ORDER BY a.answered_at DESC
+                    LIMIT 5
+                    """,
+                    (tid,),
+                ).fetchall()
+                attempts = [
+                    {
+                        "id": r["id"],
+                        "answered_at": r["answered_at"],
+                        "marks_awarded": r["marks_awarded"],
+                        "total_marks": r["total_marks"],
+                        "sm2_grade": r["sm2_grade"],
+                        "question_text": (r["question_text"] or "")[:200],
+                    }
+                    for r in attempt_rows
+                ]
+
+                note_rows = conn.execute(
+                    """
+                    SELECT sq.consolidation, sq.session_id, s.completed_at
+                    FROM session_questions sq
+                    JOIN sessions s ON s.id = sq.session_id
+                    JOIN question_topics qt ON qt.question_id = sq.question_id
+                    WHERE qt.topic_id = ? AND sq.consolidation IS NOT NULL AND sq.consolidation != ''
+                    ORDER BY s.completed_at DESC
+                    LIMIT 10
+                    """,
+                    (tid,),
+                ).fetchall()
+                notes = [
+                    {"note": r["consolidation"], "session_id": r["session_id"], "at": r["completed_at"]}
+                    for r in note_rows
+                ]
+
+                pdf_rows = conn.execute(
+                    "SELECT id, filename, size, last_page FROM pdfs WHERE subject_id = ? ORDER BY uploaded_at DESC",
+                    (topic["subject_id"],),
+                ).fetchall()
+                pdfs = [dict(r) for r in pdf_rows]
+
+            refs = _parse_textbook_refs(topic["content"])
+            references = {
+                "hrk": refs.get("hrk"),
+                "feynman": refs.get("feynman"),
+                "feynman_url": _feynman_url(refs.get("feynman"), topic["title"]),
+                "riley": refs.get("riley"),
+                "sadri": refs.get("sadri"),
+                "boas": refs.get("boas"),
+                "other": refs.get("other"),
+                "mode": refs.get("mode"),
+            }
+
+            self._send_json({
+                "ok": True,
+                "topic": {"id": topic["id"], "code": topic["code"], "title": topic["title"], "depth": topic["depth"]},
+                "parent": parent,
+                "siblings": siblings,
+                "mastery": mastery,
+                "attempts": attempts,
+                "notes": notes,
+                "pdfs": pdfs,
+                "references": references,
+            })
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_learn_pdf_meta(self, pdf_id: str):
+        """Return PDF metadata including last_page so the client opens at the right spot."""
+        try:
+            pid = int(pdf_id)
+            with connect() as conn:
+                row = conn.execute(
+                    "SELECT id, filename, size, last_page FROM pdfs WHERE id = ?",
+                    (pid,),
+                ).fetchone()
+            if not row:
+                self._send_json({"ok": False, "error": "PDF not found"})
+                return
+            self._send_json({
+                "ok": True,
+                "id": row["id"],
+                "filename": row["filename"],
+                "size": row["size"],
+                "last_page": row["last_page"] or 1,
+            })
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_learn_pdf_page(self, pdf_id: str):
+        """Persist the last-viewed page for a PDF."""
+        try:
+            pid = int(pdf_id)
+            data = self._read_json()
+            page = int(data.get("page", 1))
+            if page < 1:
+                page = 1
+            with connect() as conn:
+                cur = conn.execute(
+                    "UPDATE pdfs SET last_page = ? WHERE id = ?",
+                    (page, pid),
+                )
+                conn.commit()
+            if cur.rowcount == 0:
+                self._send_json({"ok": False, "error": "PDF not found"})
+                return
+            self._send_json({"ok": True, "last_page": page})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_learn_pdf_serve(self, pdf_id: str):
+        """Serve a PDF file."""
+        try:
+            pdf_id = int(pdf_id)
+            
+            with connect() as conn:
+                pdf = conn.execute(
+                    "SELECT filepath, filename FROM pdfs WHERE id = ?",
+                    (pdf_id,)
+                ).fetchone()
+            
+            if not pdf:
+                self.send_error(404, "PDF not found")
+                return
+            
+            filepath = Path(pdf["filepath"])
+            if not filepath.exists():
+                self.send_error(404, "PDF file not found")
+                return
+            
+            with open(filepath, "rb") as f:
+                content = f.read()
+            
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Content-Disposition", f'inline; filename="{pdf["filename"]}"')
+            self.end_headers()
+            self.wfile.write(content)
+        except (ConnectionResetError, BrokenPipeError):
+            # Browser cancelled the request mid-stream (e.g. closed the PDF modal
+            # before the file finished downloading). The connection is dead, so
+            # don't try to send an error response — that would just raise again.
+            return
+        except Exception as e:
+            try:
+                self.send_error(500, str(e))
+            except (ConnectionResetError, BrokenPipeError):
+                return
+
+    def _handle_learn_delete_pdf(self, pdf_id: str):
+        """Delete a PDF file."""
+        try:
+            pdf_id = int(pdf_id)
+            
+            with connect() as conn:
+                pdf = conn.execute(
+                    "SELECT filepath FROM pdfs WHERE id = ?",
+                    (pdf_id,)
+                ).fetchone()
+                
+                if not pdf:
+                    self._send_json({"ok": False, "error": "PDF not found"})
+                    return
+                
+                # Delete file
+                filepath = Path(pdf["filepath"])
+                if filepath.exists():
+                    filepath.unlink()
+                
+                # Delete from database
+                conn.execute("DELETE FROM pdfs WHERE id = ?", (pdf_id,))
+                conn.commit()
+            
+            self._send_json({"ok": True})
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
 
@@ -1736,10 +3784,12 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
 
 def start_server(port: int = PORT):
-    migrate()
+    # init_db is idempotent (CREATE TABLE IF NOT EXISTS) and runs migrate() at the end,
+    # so new tables/columns land for existing databases on dashboard launch.
+    init_db()
     server = ThreadingHTTPServer(("127.0.0.1", port), DashboardHandler)
     server.daemon_threads = True
-    print(f"PhysicsBot Dashboard running at http://localhost:{port}")
+    print(f"UniPhys Dashboard running at http://localhost:{port}")
     print(f"Database: {config.DB_PATH}")
     try:
         server.serve_forever()

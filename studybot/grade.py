@@ -10,16 +10,18 @@ json_schema so the response can be streamed token-by-token to the UI:
 """
 from __future__ import annotations
 
+import os
 import re
 from typing import Iterator
 
 from . import llm
 from . import llm_openai
+from . import symbolic
 from .config import GEN_PROVIDER, GEN_MODEL, GRADER_MODEL
 from .db import connect
 from .srs import next_review_iso, today_iso, update_mastery, update_sm2
 
-GRADE_SYSTEM = """You are a strict but fair A-Level examiner.
+GRADE_SYSTEM_BASE = """You are a strict but fair examiner.
 
 Award marks ONLY where the student's answer matches a marking point in the markscheme (or is a clearly equivalent statement).
 
@@ -58,6 +60,62 @@ Do NOT repeat the markscheme verbatim — explain what the student got and what 
 Be strict on units, sig figs, and precise definitions. Be lenient on phrasing where the physics/maths content is correct.
 """
 
+GRADE_CONCEPTUAL_ADDENDUM = """
+
+This is a CONCEPTUAL question. Weight marks toward reasoning quality, correct physical picture, and valid alternative approaches rather than a single numeric answer. A student who demonstrates deep understanding without a final number can still earn full marks.
+"""
+
+GRADE_CODE_ADDENDUM = """
+
+This is a CODE/ALGORITHM question. Weight marks toward algorithm correctness, efficiency, and physical insight. Accept pseudocode or clear verbal descriptions of the algorithm as equivalent to actual code.
+"""
+
+GRADE_MISCONCEPTION_ADDENDUM = """
+
+The markscheme includes a list of common misconceptions for this topic. If the student's ERROR_TAGS include 'misconception', reference the matching misconception bullet in your feedback (e.g. "This is the 'tension on a massive pulley' trap from the markscheme — tension is NOT equal on both sides when the pulley has moment of inertia").
+"""
+
+GRADE_SYMBOLIC_EQUIVALENT = """
+
+DETERMINISTIC CHECK: A computer-algebra system has verified that the student's stated final answer is mathematically EQUIVALENT to the reference answer. Treat the final answer as correct and award the corresponding answer mark(s); you may still deduct for missing working, wrong units, or significant figures where the markscheme requires them.
+"""
+
+GRADE_SYMBOLIC_NOT_EQUIVALENT = """
+
+DETERMINISTIC CHECK: A computer-algebra system has determined that the student's stated final answer is NOT mathematically equivalent to the reference answer. Do not award the final-answer mark(s), but still award method/working marks where the markscheme allows for them.
+"""
+
+
+def _symbolic_verdict_note(answer_expr: str | None, final_answer: str | None) -> str | None:
+    """Run the deterministic SymPy check and return a grader-prompt note (or None).
+
+    None when there's no canonical answer, no student final answer, or the check is
+    inconclusive (unparseable) — in which case the LLM grades unaided.
+    """
+    if not answer_expr or not final_answer:
+        return None
+    verdict = symbolic.equivalent(final_answer, answer_expr)
+    if verdict is True:
+        return GRADE_SYMBOLIC_EQUIVALENT
+    if verdict is False:
+        return GRADE_SYMBOLIC_NOT_EQUIVALENT
+    return None
+
+
+def _build_grade_system(mode: str | None = None, misconceptions: str | None = None,
+                        symbolic_note: str | None = None) -> str:
+    system = GRADE_SYSTEM_BASE
+    if mode == "conceptual":
+        system += GRADE_CONCEPTUAL_ADDENDUM
+    elif mode == "code":
+        system += GRADE_CODE_ADDENDUM
+    if misconceptions:
+        system += GRADE_MISCONCEPTION_ADDENDUM
+        system += f"\nMisconceptions for this question:\n{misconceptions}\n"
+    if symbolic_note:
+        system += symbolic_note
+    return system
+
 _MARKS_RE = re.compile(r"MARKS_AWARDED:\s*(-?\d+)", re.IGNORECASE)
 _SM2_RE = re.compile(r"SM2_GRADE:\s*(-?\d+)", re.IGNORECASE)
 _ERROR_TAGS_RE = re.compile(r"ERROR_TAGS:\s*(.+)", re.IGNORECASE)
@@ -82,13 +140,16 @@ def _baseline_sm2(marks_awarded: int, total_marks: int) -> int:
         return 5
 
 
-def _build_user_blocks(question: dict, user_answer: str) -> list[dict]:
+def _build_user_blocks(question: dict, user_answer: str, final_answer: str | None = None) -> list[dict]:
     """Two-block layout so the question + markscheme are cacheable across re-grades."""
     stable = (
         f"Question (worth {question['marks']} marks):\n{question['text']}\n\n"
         f"Markscheme:\n{question['markscheme']}\n"
     )
-    answer = f"\nStudent's answer:\n{user_answer}\n\nGrade the answer."
+    answer = f"\nStudent's answer:\n{user_answer}\n"
+    if final_answer:
+        answer += f"\nStudent's stated final answer: {final_answer}\n"
+    answer += "\nGrade the answer."
     return [llm.text_block(stable, cache=True), llm.text_block(answer)]
 
 
@@ -97,46 +158,51 @@ def _blocks_to_user_text(user_blocks: list[dict]) -> str:
     return "".join(b["text"] for b in user_blocks if b.get("type") == "text")
 
 
+def _provider() -> str:
+    return os.environ.get("GEN_PROVIDER", GEN_PROVIDER)
+
+
 def _grade_model() -> str:
-    if GEN_PROVIDER == "deepseek":
+    p = _provider()
+    if p == "deepseek":
         return GEN_MODEL
     return GRADER_MODEL
 
 
 def _llm_text(*, system: str, user_blocks: list[dict], model: str, max_tokens: int = 2000) -> str:
-    if GEN_PROVIDER == "deepseek":
+    p = _provider()
+    if p == "deepseek":
         return llm_openai.call_text_openai(
             system=system,
             user_text=_blocks_to_user_text(user_blocks),
             model=model,
             max_tokens=max_tokens,
         )
-    else:
-        return llm.call_text(
-            system=system,
-            user_blocks=user_blocks,
-            cache_system=True,
-            model=model,
-            max_tokens=max_tokens,
-        )
+    return llm.call_text(
+        system=system,
+        user_blocks=user_blocks,
+        cache_system=True,
+        model=model,
+        max_tokens=max_tokens,
+    )
 
 
 def _llm_stream(*, system: str, user_blocks: list[dict], model: str, max_tokens: int = 2000):
-    if GEN_PROVIDER == "deepseek":
+    p = _provider()
+    if p == "deepseek":
         return llm_openai.stream_text_openai(
             system=system,
             user_text=_blocks_to_user_text(user_blocks),
             model=model,
             max_tokens=max_tokens,
         )
-    else:
-        return llm.stream_text(
-            system=system,
-            user_blocks=user_blocks,
-            cache_system=True,
-            model=model,
-            max_tokens=max_tokens,
-        )
+    return llm.stream_text(
+        system=system,
+        user_blocks=user_blocks,
+        cache_system=True,
+        model=model,
+        max_tokens=max_tokens,
+    )
 
 
 def _parse(text: str, total_marks: int) -> dict:
@@ -168,7 +234,7 @@ def _parse(text: str, total_marks: int) -> dict:
 def _load_question(question_id: int) -> dict:
     with connect() as conn:
         q = conn.execute(
-            "SELECT id, text, marks, markscheme FROM questions WHERE id = ?",
+            "SELECT id, text, marks, markscheme, mode, misconceptions, answer_expr FROM questions WHERE id = ?",
             (question_id,),
         ).fetchone()
     if q is None:
@@ -176,27 +242,44 @@ def _load_question(question_id: int) -> dict:
     return dict(q)
 
 
-def grade_answer(question_id: int, user_answer: str) -> dict:
+def _format_misconceptions(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    import json
+    try:
+        items = json.loads(raw)
+        if isinstance(items, list) and items:
+            return "\n".join(f"- {item}" for item in items)
+    except (json.JSONDecodeError, TypeError):
+        return raw
+    return None
+
+
+def grade_answer(question_id: int, user_answer: str, final_answer: str | None = None) -> dict:
     q = _load_question(question_id)
+    note = _symbolic_verdict_note(q.get("answer_expr"), final_answer)
+    system = _build_grade_system(q.get("mode"), _format_misconceptions(q.get("misconceptions")), note)
     text = _llm_text(
-        system=GRADE_SYSTEM,
-        user_blocks=_build_user_blocks(q, user_answer),
+        system=system,
+        user_blocks=_build_user_blocks(q, user_answer, final_answer),
         model=_grade_model(),
         max_tokens=2000,
     )
     return _parse(text, q["marks"])
 
 
-def grade_answer_stream(question_id: int, user_answer: str) -> Iterator[dict]:
+def grade_answer_stream(question_id: int, user_answer: str, final_answer: str | None = None) -> Iterator[dict]:
     """Stream grading output. Yields:
         {"delta": <str>}      — each text chunk as it arrives
         {"final": <dict>}     — once, at the end, with the parsed grade result
     """
     q = _load_question(question_id)
+    note = _symbolic_verdict_note(q.get("answer_expr"), final_answer)
+    system = _build_grade_system(q.get("mode"), _format_misconceptions(q.get("misconceptions")), note)
     full = ""
     for piece in _llm_stream(
-        system=GRADE_SYSTEM,
-        user_blocks=_build_user_blocks(q, user_answer),
+        system=system,
+        user_blocks=_build_user_blocks(q, user_answer, final_answer),
         model=_grade_model(),
         max_tokens=2000,
     ):
@@ -269,8 +352,7 @@ def record_attempt(
                 repetitions=repetitions,
                 grade=grade_result["sm2_grade"],
             )
-            # Module 1 and Module 2 are foundational one-off skills — progress 3x faster
-            alpha = 0.6 if tcode.startswith(("1.", "2.")) else 0.2
+            alpha = 0.6 if tcode.startswith(("1.", "2.", "phys107-", "phys108-")) else 0.2
             new_score = update_mastery(score, grade_result["sm2_grade"], alpha=alpha)
             conn.execute(
                 "UPDATE mastery SET ease=?, interval_days=?, repetitions=?, score=?, "

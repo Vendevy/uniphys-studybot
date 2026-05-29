@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch the PhysicsBot web dashboard at http://localhost:5050
+# Launch the PhysicsBot web dashboard at http://localhost:5070
 # Usage: bash dashboard.sh [--port N]
 set -euo pipefail
 

@@ -16,6 +16,9 @@ from dotenv import load_dotenv
 
 from .config import MODEL
 from .db import connect
+from .logsetup import get_logger
+
+log = get_logger(__name__)
 
 load_dotenv()
 # 120s timeout — if Anthropic hasn't responded by then, something is wrong.
@@ -95,7 +98,7 @@ def call_json(
 ) -> Any:
     """Call Claude with structured JSON output. Returns parsed dict/list."""
     import time
-    print(f"  [DEBUG] Anthropic call_json starting: model={model}")
+    log.debug("Anthropic call_json starting: model=%s", model)
     t0 = time.time()
     system_param: list[dict] = [{"type": "text", "text": system}]
     if cache_system:
@@ -113,12 +116,11 @@ def call_json(
 
     elapsed = time.time() - t0
     text = next(b.text for b in response.content if b.type == "text")
-    print(f"  [DEBUG] Anthropic call_json done in {elapsed:.1f}s, output tokens ≈{len(text)//4}")
+    log.debug("Anthropic call_json done in %.1fs, output tokens ~%d", elapsed, len(text) // 4)
     try:
         return json.loads(text)
     except json.JSONDecodeError as e:
-        print(f"  [DEBUG] JSON decode failed: {e}")
-        print(f"  [DEBUG] Raw text (last 200 chars): ...{text[-200:]!r}")
+        log.error("JSON decode failed: %s; raw tail: ...%r", e, text[-200:])
         raise
 
 

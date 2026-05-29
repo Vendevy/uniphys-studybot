@@ -1,0 +1,266 @@
+{
+  "subject": "uniphys",
+  "title": "University of Liverpool — Year 1 Physics",
+  "primary_textbook": "Physics (Halliday, Resnick & Krane) — HRK, the rigorous edition",
+  "secondary": "The Feynman Lectures on Physics (intuition); Boas — Mathematical Methods (maths modules); Carroll & Ostlie (astrophysics)",
+  "schema_note": "halliday_ch numbers are HRK chapter numbers from the user's uploaded TOC. All Feynman refs (Vol 1, 2, 3) verified against the uploaded official TOCs. feynman_ref is null where Feynman has no matching chapter (e.g. photoelectric effect, quantum tunnelling, DC circuits). Tree levels: module -> topic_group -> leaf. mode_default: computational | conceptual | code.",
+  "modules": [
+    {
+      "code": "PHYS101",
+      "title": "Dynamics and Relativity",
+      "credits": 15,
+      "topic_groups": [
+        {
+          "title": "Kinematics",
+          "leaves": [
+            { "id": "phys101-motion-1d", "title": "Motion in one dimension", "module": "PHYS101", "halliday_ch": "2", "feynman_ref": "Vol 1, Ch 8", "mode_default": "computational" },
+            { "id": "phys101-motion-2d-projectile", "title": "Projectile and 2D/3D motion", "module": "PHYS101", "halliday_ch": "4", "feynman_ref": "Vol 1, Ch 8-9", "mode_default": "computational" },
+            { "id": "phys101-circular-motion", "title": "Uniform and non-uniform circular motion", "module": "PHYS101", "halliday_ch": "4, 5", "feynman_ref": "Vol 1, Ch 11", "mode_default": "computational" }
+          ]
+        },
+        {
+          "title": "Newtonian dynamics",
+          "leaves": [
+            { "id": "phys101-newtons-laws", "title": "Newton's laws of motion", "module": "PHYS101", "halliday_ch": "3", "feynman_ref": "Vol 1, Ch 9", "mode_default": "computational" },
+            { "id": "phys101-friction-drag", "title": "Friction, drag and terminal velocity", "module": "PHYS101", "halliday_ch": "5", "feynman_ref": "Vol 1, Ch 12", "mode_default": "computational" },
+            { "id": "phys101-forces-conceptual", "title": "What is a force? (qualitative)", "module": "PHYS101", "halliday_ch": "3", "feynman_ref": "Vol 1, Ch 12", "mode_default": "conceptual" }
+          ]
+        },
+        {
+          "title": "Energy and momentum",
+          "leaves": [
+            { "id": "phys101-work-energy", "title": "Work, energy and the work-energy theorem", "module": "PHYS101", "halliday_ch": "11", "feynman_ref": "Vol 1, Ch 13", "mode_default": "computational" },
+            { "id": "phys101-conservation-energy", "title": "Potential energy and conservation of energy", "module": "PHYS101", "halliday_ch": "12-13", "feynman_ref": "Vol 1, Ch 4, 14", "mode_default": "conceptual" },
+            { "id": "phys101-momentum-collisions", "title": "Momentum, impulse and collisions", "module": "PHYS101", "halliday_ch": "6", "feynman_ref": "Vol 1, Ch 10", "mode_default": "computational" }
+          ]
+        },
+        {
+          "title": "Rotational dynamics",
+          "leaves": [
+            { "id": "phys101-rotation-kinematics", "title": "Rotational kinematics and moment of inertia", "module": "PHYS101", "halliday_ch": "8", "feynman_ref": "Vol 1, Ch 18-19", "mode_default": "computational" },
+            { "id": "phys101-torque-angular-momentum", "title": "Torque and angular momentum", "module": "PHYS101", "halliday_ch": "9-10", "feynman_ref": "Vol 1, Ch 18-20", "mode_default": "computational" }
+          ]
+        },
+        {
+          "title": "Special relativity",
+          "leaves": [
+            { "id": "phys101-sr-postulates", "title": "Postulates and simultaneity", "module": "PHYS101", "halliday_ch": "20", "feynman_ref": "Vol 1, Ch 15", "mode_default": "conceptual" },
+            { "id": "phys101-sr-time-length", "title": "Time dilation and length contraction", "module": "PHYS101", "halliday_ch": "20", "feynman_ref": "Vol 1, Ch 15, 17", "mode_default": "computational" },
+            { "id": "phys101-sr-energy-momentum", "title": "Relativistic energy and momentum", "module": "PHYS101", "halliday_ch": "20", "feynman_ref": "Vol 1, Ch 16-17", "mode_default": "computational" }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "PHYS102",
+      "title": "Thermal Physics and Properties of Matter",
+      "credits": 15,
+      "topic_groups": [
+        {
+          "title": "Temperature and heat",
+          "leaves": [
+            { "id": "phys102-temperature-expansion", "title": "Temperature, thermal expansion and the ideal gas", "module": "PHYS102", "halliday_ch": "21", "feynman_ref": "Vol 1, Ch 39", "mode_default": "computational" },
+            { "id": "phys102-heat-transfer", "title": "Heat transfer and the first law", "module": "PHYS102", "halliday_ch": "23", "feynman_ref": "Vol 1, Ch 44", "mode_default": "conceptual" }
+          ]
+        },
+        {
+          "title": "Kinetic theory",
+          "leaves": [
+            { "id": "phys102-kinetic-theory", "title": "Kinetic theory of gases", "module": "PHYS102", "halliday_ch": "22", "feynman_ref": "Vol 1, Ch 39", "mode_default": "computational" },
+            { "id": "phys102-maxwell-distribution", "title": "Maxwell speed distribution", "module": "PHYS102", "halliday_ch": "22", "feynman_ref": "Vol 1, Ch 40", "mode_default": "computational" },
+            { "id": "phys102-equipartition", "title": "Equipartition and degrees of freedom", "module": "PHYS102", "halliday_ch": "22", "feynman_ref": "Vol 1, Ch 41", "mode_default": "conceptual" }
+          ]
+        },
+        {
+          "title": "Laws of thermodynamics",
+          "leaves": [
+            { "id": "phys102-first-law", "title": "First law and thermodynamic processes", "module": "PHYS102", "halliday_ch": "23", "feynman_ref": "Vol 1, Ch 44", "mode_default": "computational" },
+            { "id": "phys102-entropy-second-law", "title": "Entropy and the second law", "module": "PHYS102", "halliday_ch": "24", "feynman_ref": "Vol 1, Ch 44-46", "mode_default": "conceptual" },
+            { "id": "phys102-heat-engines", "title": "Heat engines and the Carnot cycle", "module": "PHYS102", "halliday_ch": "24", "feynman_ref": "Vol 1, Ch 44", "mode_default": "computational" }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "PHYS103",
+      "title": "Electricity, Magnetism and Waves",
+      "credits": 15,
+      "topic_groups": [
+        {
+          "title": "Electrostatics",
+          "leaves": [
+            { "id": "phys103-coulomb-field", "title": "Charge, Coulomb's law and electric field", "module": "PHYS103", "halliday_ch": "25-26", "feynman_ref": "Vol 2, Ch 4", "mode_default": "computational" },
+            { "id": "phys103-gauss-law", "title": "Gauss's law", "module": "PHYS103", "halliday_ch": "27", "feynman_ref": "Vol 2, Ch 5", "mode_default": "computational" },
+            { "id": "phys103-potential", "title": "Electric potential and potential energy", "module": "PHYS103", "halliday_ch": "28", "feynman_ref": "Vol 2, Ch 4", "mode_default": "computational" },
+            { "id": "phys103-field-concept", "title": "What is a field? (qualitative)", "module": "PHYS103", "halliday_ch": "26", "feynman_ref": "Vol 2, Ch 1", "mode_default": "conceptual" }
+          ]
+        },
+        {
+          "title": "Capacitance and circuits",
+          "leaves": [
+            { "id": "phys103-capacitance", "title": "Capacitance and dielectrics", "module": "PHYS103", "halliday_ch": "30", "feynman_ref": "Vol 2, Ch 8, 10", "mode_default": "computational" },
+            { "id": "phys103-current-resistance", "title": "Current, resistance and Ohm's law", "module": "PHYS103", "halliday_ch": "29, 31", "feynman_ref": null, "mode_default": "computational" },
+            { "id": "phys103-dc-circuits", "title": "DC circuits and Kirchhoff's rules", "module": "PHYS103", "halliday_ch": "31", "feynman_ref": null, "mode_default": "computational" }
+          ]
+        },
+        {
+          "title": "Magnetism",
+          "leaves": [
+            { "id": "phys103-magnetic-force", "title": "Magnetic fields and forces on charges", "module": "PHYS103", "halliday_ch": "32", "feynman_ref": "Vol 2, Ch 13, 29", "mode_default": "computational" },
+            { "id": "phys103-ampere-law", "title": "Magnetic fields due to currents (Ampere)", "module": "PHYS103", "halliday_ch": "33", "feynman_ref": "Vol 2, Ch 13-14", "mode_default": "computational" },
+            { "id": "phys103-induction", "title": "Faraday's law and electromagnetic induction", "module": "PHYS103", "halliday_ch": "34", "feynman_ref": "Vol 2, Ch 16-17", "mode_default": "computational" }
+          ]
+        },
+        {
+          "title": "Oscillations and waves",
+          "leaves": [
+            { "id": "phys103-shm", "title": "Simple harmonic motion", "module": "PHYS103", "halliday_ch": "17", "feynman_ref": "Vol 1, Ch 21", "mode_default": "computational" },
+            { "id": "phys103-damped-driven", "title": "Damped and driven oscillations, resonance", "module": "PHYS103", "halliday_ch": "17", "feynman_ref": "Vol 1, Ch 23-24", "mode_default": "computational" },
+            { "id": "phys103-waves-travelling", "title": "Travelling waves and the wave equation", "module": "PHYS103", "halliday_ch": "18", "feynman_ref": "Vol 1, Ch 47", "mode_default": "computational" },
+            { "id": "phys103-superposition", "title": "Superposition, standing waves and beats", "module": "PHYS103", "halliday_ch": "18-19", "feynman_ref": "Vol 1, Ch 48-51", "mode_default": "conceptual" }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "PHYS104",
+      "title": "Foundations of Quantum Physics",
+      "credits": 15,
+      "topic_groups": [
+        {
+          "title": "Origins of quantum theory",
+          "leaves": [
+            { "id": "phys104-blackbody-photons", "title": "Blackbody radiation and the photon", "module": "PHYS104", "halliday_ch": "45", "feynman_ref": "Vol 1, Ch 37-38", "mode_default": "conceptual" },
+            { "id": "phys104-photoelectric", "title": "Photoelectric and Compton effects", "module": "PHYS104", "halliday_ch": "45", "feynman_ref": null, "mode_default": "computational" },
+            { "id": "phys104-wave-particle", "title": "Wave-particle duality and de Broglie", "module": "PHYS104", "halliday_ch": "46", "feynman_ref": "Vol 3, Ch 1-2", "mode_default": "conceptual" }
+          ]
+        },
+        {
+          "title": "Quantum mechanics foundations",
+          "leaves": [
+            { "id": "phys104-uncertainty", "title": "Heisenberg uncertainty principle", "module": "PHYS104", "halliday_ch": "46", "feynman_ref": "Vol 3, Ch 1-2", "mode_default": "conceptual" },
+            { "id": "phys104-schrodinger-wells", "title": "Schrodinger equation and particle in a box", "module": "PHYS104", "halliday_ch": "46-47", "feynman_ref": "Vol 3, Ch 16, 21", "mode_default": "computational" },
+            { "id": "phys104-tunnelling", "title": "Barriers and quantum tunnelling", "module": "PHYS104", "halliday_ch": "47", "feynman_ref": null, "mode_default": "computational" }
+          ]
+        },
+        {
+          "title": "Atomic structure",
+          "leaves": [
+            { "id": "phys104-hydrogen-atom", "title": "The hydrogen atom and energy levels", "module": "PHYS104", "halliday_ch": "47-48", "feynman_ref": "Vol 3, Ch 19", "mode_default": "computational" },
+            { "id": "phys104-quantum-numbers", "title": "Quantum numbers and the Pauli principle", "module": "PHYS104", "halliday_ch": "48", "feynman_ref": "Vol 3, Ch 18-19", "mode_default": "conceptual" }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "PHYS105",
+      "title": "Introduction to Computational Physics",
+      "credits": 7.5,
+      "note": "No textbook leaves. Questions should ask for algorithm description / pseudocode, not just a numeric answer. Tag mode: code.",
+      "topic_groups": [
+        {
+          "title": "Python foundations",
+          "leaves": [
+            { "id": "phys105-numpy-arrays", "title": "NumPy arrays and vectorised operations", "module": "PHYS105", "halliday_ch": null, "feynman_ref": null, "mode_default": "code" },
+            { "id": "phys105-matplotlib", "title": "Plotting with Matplotlib", "module": "PHYS105", "halliday_ch": null, "feynman_ref": null, "mode_default": "code" },
+            { "id": "phys105-file-io", "title": "Reading and writing data files", "module": "PHYS105", "halliday_ch": null, "feynman_ref": null, "mode_default": "code" }
+          ]
+        },
+        {
+          "title": "Numerical methods",
+          "leaves": [
+            { "id": "phys105-numerical-integration", "title": "Numerical integration (trapezium, Simpson)", "module": "PHYS105", "halliday_ch": null, "feynman_ref": null, "mode_default": "code" },
+            { "id": "phys105-ode-euler", "title": "Solving ODEs numerically (Euler, RK)", "module": "PHYS105", "halliday_ch": null, "feynman_ref": null, "mode_default": "code" },
+            { "id": "phys105-curve-fitting", "title": "Curve fitting and least squares", "module": "PHYS105", "halliday_ch": null, "feynman_ref": null, "mode_default": "code" }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "PHYS106",
+      "title": "Practical Physics I",
+      "credits": 15,
+      "note": "Conceptual / evaluative. Reuse existing method-evaluation and estimation conceptual moves.",
+      "topic_groups": [
+        {
+          "title": "Measurement and uncertainty",
+          "leaves": [
+            { "id": "phys106-random-systematic", "title": "Random vs systematic errors", "module": "PHYS106", "halliday_ch": null, "feynman_ref": null, "mode_default": "conceptual" },
+            { "id": "phys106-uncertainty-propagation", "title": "Propagation and combination of uncertainties", "module": "PHYS106", "halliday_ch": null, "feynman_ref": null, "mode_default": "computational" },
+            { "id": "phys106-sig-figs", "title": "Significant figures and reporting results", "module": "PHYS106", "halliday_ch": "1", "feynman_ref": null, "mode_default": "conceptual" }
+          ]
+        },
+        {
+          "title": "Data analysis and method",
+          "leaves": [
+            { "id": "phys106-graphs-gradients", "title": "Linearising data, graphs and gradients", "module": "PHYS106", "halliday_ch": null, "feynman_ref": null, "mode_default": "computational" },
+            { "id": "phys106-method-evaluation", "title": "Evaluating and improving an experimental method", "module": "PHYS106", "halliday_ch": null, "feynman_ref": null, "mode_default": "conceptual" }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "PHYS107",
+      "title": "Mathematics for Physicists I",
+      "credits": 15,
+      "note": "Underpins everything. Weight these so the weakest-topic picker surfaces them early.",
+      "topic_groups": [
+        {
+          "title": "Calculus",
+          "leaves": [
+            { "id": "phys107-differentiation", "title": "Differentiation and rules", "module": "PHYS107", "halliday_ch": null, "feynman_ref": "Vol 1, Ch 8", "textbook_ref": "Boas Ch 4", "mode_default": "computational" },
+            { "id": "phys107-integration", "title": "Integration techniques", "module": "PHYS107", "halliday_ch": null, "feynman_ref": null, "textbook_ref": "Boas Ch 5", "mode_default": "computational" },
+            { "id": "phys107-series", "title": "Series and Taylor expansions", "module": "PHYS107", "halliday_ch": null, "feynman_ref": null, "textbook_ref": "Boas Ch 1", "mode_default": "computational" }
+          ]
+        },
+        {
+          "title": "Vectors and complex numbers",
+          "leaves": [
+            { "id": "phys107-vectors", "title": "Vectors, dot and cross products", "module": "PHYS107", "halliday_ch": "App. H", "feynman_ref": "Vol 1, Ch 11", "textbook_ref": "Boas Ch 6", "mode_default": "computational" },
+            { "id": "phys107-complex-numbers", "title": "Complex numbers and Euler's formula", "module": "PHYS107", "halliday_ch": null, "feynman_ref": "Vol 1, Ch 22", "textbook_ref": "Boas Ch 2", "mode_default": "computational" }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "PHYS108",
+      "title": "Mathematics for Physicists II",
+      "credits": 15,
+      "note": "Underpins everything. Weight these so the weakest-topic picker surfaces them early.",
+      "topic_groups": [
+        {
+          "title": "Multivariable calculus",
+          "leaves": [
+            { "id": "phys108-partial-derivatives", "title": "Partial derivatives and gradients", "module": "PHYS108", "halliday_ch": null, "feynman_ref": "Vol 2, Ch 2", "textbook_ref": "Boas Ch 4", "mode_default": "computational" },
+            { "id": "phys108-multiple-integrals", "title": "Multiple integrals", "module": "PHYS108", "halliday_ch": null, "feynman_ref": null, "textbook_ref": "Boas Ch 5", "mode_default": "computational" }
+          ]
+        },
+        {
+          "title": "Differential equations and linear algebra",
+          "leaves": [
+            { "id": "phys108-ode-first-order", "title": "First-order differential equations", "module": "PHYS108", "halliday_ch": null, "feynman_ref": null, "textbook_ref": "Boas Ch 8", "mode_default": "computational" },
+            { "id": "phys108-ode-second-order", "title": "Second-order ODEs (SHM, damping)", "module": "PHYS108", "halliday_ch": "17", "feynman_ref": "Vol 1, Ch 25", "textbook_ref": "Boas Ch 8", "mode_default": "computational" },
+            { "id": "phys108-matrices-eigen", "title": "Matrices and eigenvalues", "module": "PHYS108", "halliday_ch": null, "feynman_ref": null, "textbook_ref": "Boas Ch 3", "mode_default": "computational" }
+          ]
+        }
+      ]
+    },
+    {
+      "code": "PHYS155",
+      "title": "Introduction to Astrophysics (optional)",
+      "credits": 7.5,
+      "optional": true,
+      "note": "Include only if the student selects this module. Primary reference: Carroll & Ostlie, An Introduction to Modern Astrophysics, Ch 1-3.",
+      "topic_groups": [
+        {
+          "title": "Stars and stellar properties",
+          "leaves": [
+            { "id": "phys155-luminosity-distance", "title": "Luminosity, flux and the distance relation", "module": "PHYS155", "halliday_ch": null, "feynman_ref": "Vol 1, Ch 7", "textbook_ref": "Carroll & Ostlie Ch 3", "mode_default": "computational" },
+            { "id": "phys155-hr-diagram", "title": "Stellar classification and the HR diagram", "module": "PHYS155", "halliday_ch": null, "feynman_ref": null, "textbook_ref": "Carroll & Ostlie Ch 8", "mode_default": "conceptual" },
+            { "id": "phys155-gravity-orbits", "title": "Gravitation and orbital mechanics", "module": "PHYS155", "halliday_ch": "14", "feynman_ref": "Vol 1, Ch 7", "textbook_ref": "Carroll & Ostlie Ch 2", "mode_default": "computational" }
+          ]
+        }
+      ]
+    }
+  ]
+}

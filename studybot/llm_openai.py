@@ -97,7 +97,7 @@ def stream_text_openai(
     system: str,
     user_text: str,
     model: str,
-    max_tokens: int = 2000,
+    max_tokens: int = 4000,
 ):
     stream = _call_with_rate_limit_retry(
         _get_client(model).chat.completions.create,
