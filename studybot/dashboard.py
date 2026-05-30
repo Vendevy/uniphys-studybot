@@ -29,6 +29,22 @@ from . import notebook_html
 _BUILDS: dict[str, dict] = {}
 _BUILDS_LOCK = threading.Lock()
 
+# Module credits live in the topic-tree JSON (not the DB). Cache {code: credits}
+# so the roadmap planner can derive study hours as credits × 10 × intensity.
+_CREDITS_CACHE: dict[str, float] | None = None
+
+
+def _uniphys_credits() -> dict[str, float]:
+    global _CREDITS_CACHE
+    if _CREDITS_CACHE is None:
+        try:
+            with open(config.UNIPHYS_TREE) as f:
+                tree = json.load(f)
+            _CREDITS_CACHE = {m["code"]: m.get("credits") for m in tree.get("modules", [])}
+        except Exception:
+            _CREDITS_CACHE = {}
+    return _CREDITS_CACHE
+
 
 def _parse_time_spent(v) -> int | None:
     if v is None:
@@ -3584,6 +3600,7 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
                 st["leaves"].append({"topic_id": r["id"], "title": r["title"], "code": r["code"], "score": round(s, 4)})
 
             from .daily import UNIPHYS_MODULE_PRIORITY
+            credits_map = _uniphys_credits()
 
             def _tier(code):
                 """Semantic importance band + curriculum weight from the priority map.
@@ -3608,7 +3625,8 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
                     "id": st["id"], "code": st["code"], "name": st["name"],
                     "mastered": st["mastered"], "in_progress": st["in_progress"],
                     "not_started": st["not_started"], "total": st["total"],
-                    "mastery_pct": round(avg * 100, 1), "tier": tier, "leaves": st["leaves"],
+                    "mastery_pct": round(avg * 100, 1), "tier": tier,
+                    "credits": credits_map.get(st["code"]), "leaves": st["leaves"],
                     "_band": band, "_w": weight,
                 })
             # Foundational maths pinned on top; weakest-first within each band.
