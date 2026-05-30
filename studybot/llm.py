@@ -87,6 +87,41 @@ def upload_pdf(path: Path) -> str:
         return uploaded.id
 
 
+# Validation keywords Anthropic's structured-output schema compiler rejects. We keep
+# them in the provider-neutral schemas (OpenAI/DeepSeek honor them) and strip them only
+# on the way to Anthropic. `minItems` is special-cased: 0 and 1 are allowed, >1 is not.
+_ANTHROPIC_DROP_KEYS = frozenset({
+    "maxItems", "uniqueItems",                                   # array constraints
+    "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",  # numeric
+    "minLength", "maxLength", "pattern",                          # string constraints
+    "minProperties", "maxProperties",
+})
+
+
+def _strict_schema(node: Any) -> Any:
+    """Normalize an arbitrary JSON schema for Anthropic structured outputs: add
+    `additionalProperties: false` to every object node (Anthropic requires it and rejects
+    it set to anything else), and drop validation keywords Anthropic doesn't support
+    (numeric/string/complex-array constraints). Non-destructive; recurses through
+    properties, items, $defs, and anyOf/allOf/oneOf."""
+    if isinstance(node, dict):
+        out: dict = {}
+        for k, v in node.items():
+            if k == "minItems":
+                if v in (0, 1):          # 0/1 are supported; >1 is rejected
+                    out[k] = v
+                continue
+            if k in _ANTHROPIC_DROP_KEYS:
+                continue
+            out[k] = _strict_schema(v)
+        if out.get("type") == "object" or "properties" in out:
+            out.setdefault("additionalProperties", False)
+        return out
+    if isinstance(node, list):
+        return [_strict_schema(v) for v in node]
+    return node
+
+
 def call_json(
     *,
     system: str,
@@ -110,7 +145,7 @@ def call_json(
         max_tokens=max_tokens,
         system=system_param,
         messages=[{"role": "user", "content": user_blocks}],
-        output_config={"format": {"type": "json_schema", "schema": schema}},
+        output_config={"format": {"type": "json_schema", "schema": _strict_schema(schema)}},
         betas=[FILES_BETA],
     )
 

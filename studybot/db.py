@@ -126,7 +126,28 @@ CREATE TABLE IF NOT EXISTS pdfs (
     filepath TEXT NOT NULL,
     size INTEGER,
     uploaded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_page INTEGER NOT NULL DEFAULT 1
+    last_page INTEGER NOT NULL DEFAULT 1,
+    -- 'upload' (Learn-rail) or 'library' (registered root textbook used for grounding)
+    kind TEXT NOT NULL DEFAULT 'upload'
+);
+
+-- LlamaParse output cached per PDF page (page_no is 0-indexed PDF page, as
+-- LlamaParse target_pages expects). Parse-once-cache-forever, like lessons.
+CREATE TABLE IF NOT EXISTS pdf_pages (
+    pdf_id INTEGER NOT NULL REFERENCES pdfs(id) ON DELETE CASCADE,
+    page_no INTEGER NOT NULL,
+    md TEXT,
+    parsed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (pdf_id, page_no)
+);
+
+-- Per-book table-of-contents map: {chapter_label: printed_start_page} plus the
+-- printed→PDF page offset, so chapter refs resolve to suggested PDF page ranges.
+CREATE TABLE IF NOT EXISTS pdf_toc (
+    pdf_id INTEGER PRIMARY KEY REFERENCES pdfs(id) ON DELETE CASCADE,
+    toc_json TEXT,
+    page_offset INTEGER NOT NULL DEFAULT 0,
+    built_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS lessons (
@@ -137,7 +158,9 @@ CREATE TABLE IF NOT EXISTS lessons (
     pitfalls_md TEXT,
     intuition_md TEXT,
     generated_at TEXT,
-    model TEXT
+    model TEXT,
+    -- JSON list of grounding citations: [{"file","pdf_id","pages":[a,b],"label"}]
+    sources_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS formulas (
@@ -231,6 +254,15 @@ def migrate() -> None:
         pdf_cols = {c["name"] for c in conn.execute("PRAGMA table_info(pdfs)").fetchall()}
         if pdf_cols and "last_page" not in pdf_cols:
             conn.execute("ALTER TABLE pdfs ADD COLUMN last_page INTEGER NOT NULL DEFAULT 1")
+        if pdf_cols and "kind" not in pdf_cols:
+            conn.execute("ALTER TABLE pdfs ADD COLUMN kind TEXT NOT NULL DEFAULT 'upload'")
+
+        lesson_cols = {c["name"] for c in conn.execute("PRAGMA table_info(lessons)").fetchall()}
+        if lesson_cols and "sources_json" not in lesson_cols:
+            # Grounding citations written by lesson_gen when a lesson is grounded in PDFs.
+            conn.execute("ALTER TABLE lessons ADD COLUMN sources_json TEXT")
+
+        # pdf_pages / pdf_toc are created by SCHEMA's CREATE TABLE IF NOT EXISTS.
 
         question_cols = {c["name"] for c in conn.execute("PRAGMA table_info(questions)").fetchall()}
         if question_cols and "answer_expr" not in question_cols:

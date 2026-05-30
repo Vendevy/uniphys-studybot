@@ -85,7 +85,7 @@ export const getModelOptions = () => getJSON("/api/model-options");
 /* ---- Learn ---- */
 export const getLearnTopics = (subjectId) => getJSON("/api/learn/topics" + qs({ subject_id: subjectId }));
 export const getLesson = (topicId) => getJSON("/api/learn/lesson/" + encodeURIComponent(topicId));
-export const generateLesson = (topicId, force) => postJSON(`/api/learn/lesson/${encodeURIComponent(topicId)}/${force ? "regenerate" : "generate"}`);
+export const generateLesson = (topicId, force, grounded) => postJSON(`/api/learn/lesson/${encodeURIComponent(topicId)}/${force ? "regenerate" : "generate"}`, { grounded: !!grounded });
 export const getTopicDetail = (topicId) => getJSON("/api/learn/topic-detail/" + encodeURIComponent(topicId));
 export const toggleLearned = (topicId, learned) => postJSON("/api/learn/toggle", { topic_id: topicId, learned });
 export const getPdfs = (subjectId) => getJSON("/api/learn/pdfs" + qs({ subject_id: subjectId }));
@@ -100,6 +100,11 @@ export function uploadPdf(subjectId, topicId, file) {
   if (topicId != null) fd.append("topic_id", topicId);
   return req("POST", "/api/learn/upload-pdf", fd);
 }
+
+/* ---- Learn: ground lessons in the user's own textbook PDFs (LlamaParse) ---- */
+export const getGrounding = (topicId) => getJSON("/api/learn/grounding/" + encodeURIComponent(topicId));
+export const groundingIndex = (topicId, pdfId) => postJSON(`/api/learn/grounding/${encodeURIComponent(topicId)}/index`, { pdf_id: pdfId });
+export const groundingParse = (topicId, pdfId, start, end) => postJSON(`/api/learn/grounding/${encodeURIComponent(topicId)}/parse`, { pdf_id: pdfId, start, end });
 
 /* ---- Study (daily) ---- */
 export const studyStart = (payload) => postJSON("/api/study/start", payload);

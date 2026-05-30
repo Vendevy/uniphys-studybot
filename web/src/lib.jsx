@@ -4,9 +4,19 @@
 import { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 
 /* ---- KaTeX ---- */
+// Some providers double-escape LaTeX commands inside JSON, so a parsed lesson can
+// carry "\\substack" / "\\frac" (two backslashes) where KaTeX needs one — it then
+// reads `\\` as a row break and renders the command name as literal text. Collapse
+// an *exactly*-double backslash before a letter back to a single command backslash;
+// leave lone `\` and genuine `\\` row breaks (three+ slashes, or `\\` before space/&)
+// untouched.
+export function normalizeTex(tex) {
+  return (tex || "").replace(/(\\+)([a-zA-Z])/g, (m, slashes, ch) =>
+    slashes.length === 2 ? "\\" + ch : m);
+}
 export function texToHtml(tex, display) {
   try {
-    return window.katex.renderToString(tex, { displayMode: !!display, throwOnError: false });
+    return window.katex.renderToString(normalizeTex(tex), { displayMode: !!display, throwOnError: false });
   } catch (e) { return tex; }
 }
 // Raw latex string -> span
@@ -43,135 +53,154 @@ export function Markdown({ children }) {
   const text = (children || "").trim();
   if (!text) return null;
   const blocks = text.split(/\n{2,}/).filter(b => b.trim());
-  return <>{blocks.map((b, i) => {
+  const out = [];
+  blocks.forEach((b, i) => {
     const lines = b.split("\n").filter(l => l.trim());
     const isList = lines.length > 0 && lines.every(l => /^\s*[-*]\s+/.test(l));
     if (isList) {
-      return <ul key={i} className="md-list">{lines.map((l, k) =>
-        <li key={k}><MdInline text={l.replace(/^\s*[-*]\s+/, "")} /></li>)}</ul>;
+      out.push(<ul key={i} className="md-list">{lines.map((l, k) =>
+        <li key={k}><MdInline text={l.replace(/^\s*[-*]\s+/, "")} /></li>)}</ul>);
+      return;
     }
-    return <p key={i} className="md-p"><MdInline text={b.replace(/\n/g, " ")} /></p>;
-  })}</>;
+    // ATX heading as the block's first line ("### Example 1: …"); render it as a
+    // heading and any remaining lines as a paragraph.
+    const hd = lines[0].match(/^(#{1,6})\s+(.*)$/);
+    if (hd) {
+      const Tag = "h" + Math.min(6, hd[1].length + 2);  // # → h3, ## → h4, ### → h5
+      out.push(<Tag key={i} className="md-h"><MdInline text={hd[2]} /></Tag>);
+      const rest = lines.slice(1);
+      if (rest.length) out.push(<p key={i + "p"} className="md-p"><MdInline text={rest.join(" ")} /></p>);
+      return;
+    }
+    out.push(<p key={i} className="md-p"><MdInline text={lines.join(" ")} /></p>);
+  });
+  return <>{out}</>;
 }
 
-/* ---- Math input: textarea + symbol toolbar + live $…$ preview ----
-   Click a symbol to insert its LaTeX at the cursor (selection is wrapped if you
-   had text selected). When the cursor isn't already inside a $…$ region the
-   snippet is auto-wrapped in $…$, so beginners don't have to know the syntax.
-   The "‸" character in a template marks where the cursor lands afterwards. */
-const MATH_GROUPS = [
-  { name: "Calculus", tools: [
-    { lab: "∫",    tex: "\\int ‸",           title: "integral" },
-    { lab: "∫ᵇₐ",  tex: "\\int_{‸}^{} ",     title: "definite integral  \\int_a^b" },
-    { lab: "∮",    tex: "\\oint ‸",          title: "contour integral" },
-    { lab: "∬",    tex: "\\iint ‸",          title: "double integral" },
-    { lab: "∂",    tex: "\\partial ‸",       title: "partial derivative" },
-    { lab: "∇",    tex: "\\nabla ‸",         title: "nabla / del operator" },
-    { lab: "d/dx", tex: "\\frac{d}{d‸}",     title: "derivative" },
-    { lab: "∑",    tex: "\\sum_{‸}^{} ",     title: "summation" },
-    { lab: "∏",    tex: "\\prod_{‸}^{} ",    title: "product" },
-    { lab: "lim",  tex: "\\lim_{‸ \\to 0} ", title: "limit" },
-  ] },
-  { name: "Structure", tools: [
-    { lab: "x⁄y",  tex: "\\frac{‸}{}",        title: "fraction" },
-    { lab: "√",    tex: "\\sqrt{‸}",          title: "square root" },
-    { lab: "ⁿ√",   tex: "\\sqrt[‸]{}",        title: "nth root" },
-    { lab: "xⁿ",   tex: "^{‸}",               title: "superscript / power" },
-    { lab: "xₙ",   tex: "_{‸}",               title: "subscript" },
-    { lab: "()",   tex: "\\left( ‸ \\right)", title: "auto-sized brackets" },
-    { lab: "v⃗",   tex: "\\vec{‸}",           title: "vector" },
-    { lab: "x̂",    tex: "\\hat{‸}",           title: "unit vector / hat" },
-    { lab: "ẋ",    tex: "\\dot{‸}",           title: "time derivative (dot)" },
-  ] },
-  { name: "Greek", tools: [
-    { lab: "α", tex: "\\alpha " }, { lab: "β", tex: "\\beta " }, { lab: "γ", tex: "\\gamma " },
-    { lab: "δ", tex: "\\delta " }, { lab: "ε", tex: "\\epsilon " }, { lab: "θ", tex: "\\theta " },
-    { lab: "λ", tex: "\\lambda " }, { lab: "μ", tex: "\\mu " }, { lab: "ν", tex: "\\nu " },
-    { lab: "π", tex: "\\pi " }, { lab: "ρ", tex: "\\rho " }, { lab: "σ", tex: "\\sigma " },
-    { lab: "τ", tex: "\\tau " }, { lab: "φ", tex: "\\phi " }, { lab: "ψ", tex: "\\psi " },
-    { lab: "ω", tex: "\\omega " }, { lab: "Δ", tex: "\\Delta " }, { lab: "Ω", tex: "\\Omega " },
-    { lab: "Φ", tex: "\\Phi " }, { lab: "Σ", tex: "\\Sigma " },
-  ] },
-  { name: "Operators", tools: [
-    { lab: "·", tex: "\\cdot " }, { lab: "×", tex: "\\times " }, { lab: "±", tex: "\\pm " },
-    { lab: "≈", tex: "\\approx " }, { lab: "≠", tex: "\\neq " }, { lab: "≤", tex: "\\leq " },
-    { lab: "≥", tex: "\\geq " }, { lab: "→", tex: "\\to " }, { lab: "∞", tex: "\\infty " },
-    { lab: "∝", tex: "\\propto " }, { lab: "°", tex: "^{\\circ} " },
-  ] },
-];
+/* ---- Math input: MathLive visual equation editor ----
+   A <math-field> (MathLive, loaded from CDN in index.html). The student types
+   naturally — "/" makes a fraction, "sqrt" a root, "^"/"_" powers/subscripts,
+   "\name" for Greek/symbols. Enter starts a new line and Tab drops an "&" so the
+   = signs line up; the "Aa text" button switches to prose typing. The component
+   keeps the same {value, onChange} contract as the old symbol toolbar: `value`
+   is the answer string with $…$/$$…$$ delimiters (what the grader + KaTeX preview
+   consume), while the field itself holds the raw LaTeX (an aligned block). */
+const BS = String.fromCharCode(92);            // a single backslash
+const ENV_OPEN = BS + "begin{aligned}";
+const ENV_CLOSE = BS + "end{aligned}";
+
+// Raw MathLive LaTeX (an aligned block) -> stored answer string. Each row gets an
+// alignment "&" before its first "=" so the = signs line up even without Tab; a
+// lone expression stays inline $…$; multi-row becomes a $$\begin{aligned}…$$ block
+// (KaTeX renders it). Returns "" when effectively empty.
+function rawToStored(raw) {
+  let v = (raw || "").trim();
+  if (!v) return "";
+  v = v.split(BS + "placeholder{}").join("");
+  let body = v;
+  if (v.indexOf(ENV_OPEN) === 0 && v.endsWith(ENV_CLOSE))
+    body = v.slice(ENV_OPEN.length, v.length - ENV_CLOSE.length);
+  const rows = body.split(BS + BS).map(s => s.trim()).filter(s => s.length > 0);
+  if (rows.length === 0) return "";
+  if (rows.length === 1) {
+    const r = rows[0].split("&").join("").trim();
+    return r ? "$" + r + "$" : "";
+  }
+  const aligned = rows.map(row => {
+    if (row.indexOf("&") >= 0) return row;
+    const eq = row.indexOf("=");
+    return eq >= 0 ? row.slice(0, eq) + "&" + row.slice(eq) : "&" + row;
+  });
+  return "$$" + ENV_OPEN + aligned.join(" " + BS + BS + " ") + ENV_CLOSE + "$$";
+}
+
+// Stored answer string -> raw LaTeX to load into the field, always wrapped in an
+// aligned block so the field stays multiline / alignable.
+function storedToRaw(stored) {
+  let v = (stored || "").trim();
+  if (!v) return ENV_OPEN + ENV_CLOSE;
+  if (v.startsWith("$$") && v.endsWith("$$")) v = v.slice(2, -2).trim();
+  else if (v.startsWith("$") && v.endsWith("$")) v = v.slice(1, -1).trim();
+  return v.indexOf(ENV_OPEN) === 0 ? v : ENV_OPEN + v + ENV_CLOSE;
+}
 
 export function MathField({ value, onChange, placeholder, className = "answer-box" }) {
-  const taRef = useRef(null);
-  const caret = useRef(null); // pending cursor position to restore after a render
-  const [showTools, setShowTools] = useState(true);
+  const ref = useRef(null);
+  const emitted = useRef(value || "");      // last value we emitted, to skip echo re-seeds
+  const onChangeRef = useRef(onChange);
+  const [textMode, setTextMode] = useState(false);
 
-  // restore cursor + focus after an insert updates the controlled value
-  useLayoutEffect(() => {
-    if (caret.current != null && taRef.current) {
-      taRef.current.focus();
-      taRef.current.setSelectionRange(caret.current, caret.current);
-      caret.current = null;
+  useEffect(() => { onChangeRef.current = onChange; });
+
+  // one-time wiring once the <math-field> is in the DOM
+  useEffect(() => {
+    const mf = ref.current;
+    if (!mf) return;
+    mf.setAttribute("class", "ml-field " + (className || ""));
+    if (placeholder) mf.setAttribute("placeholder", placeholder);
+    mf.value = storedToRaw(value);
+    emitted.current = value || "";
+
+    const onInput = () => {
+      const stored = rawToStored(mf.value);
+      emitted.current = stored;
+      onChangeRef.current(stored);
+      setTextMode(mf.mode === "text");
+    };
+    const onKey = (e) => {
+      // Tab drops an alignment "&" column (= signs line up) instead of leaving
+      // the field. Shift+Tab keeps the default focus-out as an escape hatch.
+      if (e.key === "Tab" && !e.shiftKey && mf.mode !== "text") {
+        e.preventDefault(); e.stopPropagation();
+        mf.executeCommand(["insert", "&"]);
+      }
+    };
+    const onSel = () => setTextMode(mf.mode === "text");
+    mf.addEventListener("input", onInput);
+    mf.addEventListener("keydown", onKey, true);
+    mf.addEventListener("selection-change", onSel);
+    return () => {
+      mf.removeEventListener("input", onInput);
+      mf.removeEventListener("keydown", onKey, true);
+      mf.removeEventListener("selection-change", onSel);
+    };
+  }, []);
+
+  // external value changes (e.g. reset to "" on next question) re-seed the field
+  useEffect(() => {
+    const mf = ref.current;
+    if (!mf) return;
+    if ((value || "") !== (emitted.current || "")) {
+      mf.value = storedToRaw(value);
+      emitted.current = value || "";
+      setTextMode(mf.mode === "text");
     }
-  });
+  }, [value]);
 
-  const selection = () => {
-    const ta = taRef.current;
-    if (ta && document.activeElement === ta) return [ta.selectionStart, ta.selectionEnd];
-    return [value.length, value.length]; // not focused → append at end
+  const toggleText = () => {
+    const mf = ref.current; if (!mf) return;
+    const toText = mf.mode !== "text";
+    mf.executeCommand(["switchMode", toText ? "text" : "math"]);
+    mf.focus();
+    setTextMode(toText);
   };
-
-  const insert = (template) => {
-    const [start, end] = selection();
-    const before = value.slice(0, start), sel = value.slice(start, end), after = value.slice(end);
-    const inMath = (before.match(/\$/g) || []).length % 2 === 1;
-
-    let body = template, markerAt = body.indexOf("‸");
-    if (markerAt >= 0) body = body.slice(0, markerAt) + sel + body.slice(markerAt + 1);
-    else { markerAt = body.length; body += sel; }
-    let caretInBody = markerAt + sel.length;
-
-    if (!inMath) { body = "$" + body + "$"; caretInBody += 1; } // auto-enter math mode
-    caret.current = start + caretInBody;
-    onChange(before + body + after);
-  };
-
-  const wrapDollars = () => {
-    const [start, end] = selection();
-    const before = value.slice(0, start), sel = value.slice(start, end), after = value.slice(end);
-    caret.current = start + 1 + sel.length;
-    onChange(before + "$" + sel + "$" + after);
+  const toggleKbd = () => {
+    const vk = window.mathVirtualKeyboard; if (!vk) return;
+    if (vk.visible) vk.hide(); else vk.show();
   };
 
   return (
     <div className="math-field">
       <div className="math-bar-head">
-        <button type="button" className="math-toggle" onClick={() => setShowTools(s => !s)}>
-          {showTools ? "▾" : "▸"} Symbols
-        </button>
-        <button type="button" className="math-dollar" onClick={wrapDollars}
-          title="Wrap the selected text in $…$ so it renders as math">$…$</button>
-        <span className="math-bar-hint mono">click a symbol — the LaTeX is inserted and wrapped in $…$ for you</span>
+        <span className="math-bar-hint mono">
+          type naturally · <b>Enter</b> new line · <b>Tab</b> line up at = · <b>/</b> fraction · sqrt · ^ power
+        </span>
+        <button type="button" className="math-dollar" onClick={toggleText}
+          title="Switch between math entry and plain-text typing">{textMode ? "Σ math" : "Aa text"}</button>
+        <button type="button" className="math-dollar" onClick={toggleKbd}
+          title="Show/hide the on-screen math keyboard">⌨ keyboard</button>
       </div>
-      {showTools && (
-        <div className="math-toolbar">
-          {MATH_GROUPS.map((grp, gi) => (
-            <div className="math-group" key={gi}>
-              {grp.tools.map((t, ti) => (
-                <button type="button" key={ti} className="math-tool" title={t.title || t.tex.trim()}
-                  onClick={() => insert(t.tex)}>{t.lab}</button>
-              ))}
-            </div>
-          ))}
-        </div>
-      )}
-      <textarea ref={taRef} className={className} value={value} placeholder={placeholder}
-        onChange={e => onChange(e.target.value)} />
-      {value.includes("$") && (
-        <div className="math-preview">
-          <span className="math-preview-label mono">preview</span>
-          <div className="math-preview-body"><MathText>{value}</MathText></div>
-        </div>
-      )}
+      <math-field ref={ref}></math-field>
     </div>
   );
 }

@@ -1409,6 +1409,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            # API responses must never be cached — a stale grounding/lesson response
+            # otherwise sticks in the browser across refreshes.
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(json.dumps(data).encode())
         except (BrokenPipeError, ConnectionResetError):
@@ -1506,6 +1509,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self._handle_lesson_get(topic_id)
             else:
                 self.send_error(404)
+        elif path.startswith("/api/learn/grounding/"):
+            topic_id = path[len("/api/learn/grounding/"):]
+            self._handle_grounding_status(topic_id)
         elif path.startswith("/api/learn/topic-detail/"):
             topic_id = path[len("/api/learn/topic-detail/"):]
             self._handle_topic_detail(topic_id)
@@ -1564,6 +1570,12 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             suffix = "/regenerate" if force else "/generate"
             topic_id = path[len("/api/learn/lesson/"):-len(suffix)]
             self._handle_lesson_generate(topic_id, force=force)
+        elif path.startswith("/api/learn/grounding/") and path.endswith("/index"):
+            topic_id = path[len("/api/learn/grounding/"):-len("/index")]
+            self._handle_grounding_index(topic_id)
+        elif path.startswith("/api/learn/grounding/") and path.endswith("/parse"):
+            topic_id = path[len("/api/learn/grounding/"):-len("/parse")]
+            self._handle_grounding_parse(topic_id)
         else:
             self.send_error(404)
 
@@ -3571,17 +3583,38 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
                     st["not_started"] += 1
                 st["leaves"].append({"topic_id": r["id"], "title": r["title"], "code": r["code"], "score": round(s, 4)})
 
+            from .daily import UNIPHYS_MODULE_PRIORITY
+
+            def _tier(code):
+                """Semantic importance band + curriculum weight from the priority map.
+                Foundational maths first, then core physics, then later/optional.
+                (DB codes are upper-case; the map keys are lower-case.)"""
+                prefix = code.split("-")[0].split("/")[0].lower()
+                w = UNIPHYS_MODULE_PRIORITY.get(prefix)
+                if w is None:
+                    return ("core", 1, 0.0)  # unknown subjects: neutral, weakest-first
+                if w >= 1.0:
+                    return ("foundational", 0, w)
+                if w >= 0.3:
+                    return ("core", 1, w)
+                return ("later", 2, w)
+
             modules = []
             for st in mod_stats.values():
                 avg = (sum(st["scores"]) / len(st["scores"])) if st["scores"] else 0.0
                 st["leaves"].sort(key=lambda l: l["score"])
+                tier, band, weight = _tier(st["code"])
                 modules.append({
                     "id": st["id"], "code": st["code"], "name": st["name"],
                     "mastered": st["mastered"], "in_progress": st["in_progress"],
                     "not_started": st["not_started"], "total": st["total"],
-                    "mastery_pct": round(avg * 100, 1), "leaves": st["leaves"],
+                    "mastery_pct": round(avg * 100, 1), "tier": tier, "leaves": st["leaves"],
+                    "_band": band, "_w": weight,
                 })
-            modules.sort(key=lambda m: m["mastery_pct"])
+            # Foundational maths pinned on top; weakest-first within each band.
+            modules.sort(key=lambda m: (m["_band"], m["mastery_pct"], -m["_w"]))
+            for m in modules:
+                del m["_band"], m["_w"]
 
             weakest = [
                 {"topic_id": r["id"], "title": r["title"], "mastery_pct": round((r["score"] or 0) * 100, 1),
@@ -3841,9 +3874,53 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
             except Exception:
                 pass
             model = data.get("model") if isinstance(data, dict) else None
+            grounded = bool(data.get("grounded")) if isinstance(data, dict) else False
             from . import lesson_gen
-            lesson = lesson_gen.generate_lesson(tid, model=model, force=force)
+            lesson = lesson_gen.generate_lesson(tid, model=model, force=force, grounded=grounded)
             self._send_json({"ok": True, "lesson": lesson})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    # ---- Grounding: ground lessons in the user's own parsed textbook PDFs ----
+    def _handle_grounding_status(self, topic_id: str):
+        """Read-only: suggested page ranges, books needing a contents-index, parsed state."""
+        try:
+            from . import grounding, llamaparse
+            grounding.register_library()  # idempotent; surfaces any root-only books
+            st = grounding.topic_grounding_status(int(topic_id))
+            self._send_json({"ok": True, "configured": llamaparse.is_configured(), **st})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_grounding_index(self, topic_id: str):
+        """Build a book's chapter→page index once (parses ~18 front-matter pages)."""
+        try:
+            from . import grounding, llamaparse
+            data = self._read_json() or {}
+            pdf_id = int(data.get("pdf_id"))
+            toc = grounding.build_toc(pdf_id)
+            st = grounding.topic_grounding_status(int(topic_id))
+            self._send_json({"ok": True, "configured": llamaparse.is_configured(),
+                             "chapters": len(toc.get("chapters", [])), **st})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_grounding_parse(self, topic_id: str):
+        """Parse a confirmed 0-indexed inclusive page range (agentic) and cache it."""
+        try:
+            from . import grounding, llamaparse
+            data = self._read_json() or {}
+            pdf_id = int(data.get("pdf_id"))
+            start, end = int(data.get("start")), int(data.get("end"))
+            if end < start:
+                start, end = end, start
+            # Guard rail against a surprise credit spend from a huge confirmed range.
+            MAX_PAGES = 30
+            pages = list(range(start, min(end, start + MAX_PAGES - 1) + 1))
+            llamaparse.ensure_pages_parsed(pdf_id, pages)
+            st = grounding.topic_grounding_status(int(topic_id))
+            self._send_json({"ok": True, "configured": llamaparse.is_configured(),
+                             "parsed_pages": len(pages), **st})
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
 

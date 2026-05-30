@@ -1,0 +1,961 @@
+1
+1.1
+page xx
+xxiii
+xxv
+Preliminary algebra
+Simple functions and equations
+1
+1
+Polynomial equations; factorisation; properties of roots
+1.2
+Trigonometric identities
+10
+Single angle; compound angles; double- and half-angle identities
+1.3
+1.4
+Coordinate geometry
+Partial fractions
+15
+18
+Complications and special cases
+1.5
+1.6
+1.7
+Binomial expansion
+Properties of binomial coeﬃcients
+Some particular methods of proof
+25
+27
+30
+Proof by induction; proof by contradiction; necessary and suﬃcient conditions
+1.8
+1.9Exercises
+Hints and answers36
+39
+2
+2.1Preliminary calculus
+Diﬀerentiation41
+41
+Diﬀerentiation from ﬁrst principles; products; the chain rule; quotients;
+implicit diﬀerentiation; logarithmic diﬀerentiation; Leibnitz’ theorem; special
+points of a function; curvature; theorems of diﬀerentiation
+vCONTENTS
+2.2
+Integration
+59
+Integration from ﬁrst principles; the inverse of diﬀerentiation; by inspec-
+tion; sinusoidal functions; logarithmic integration; using partial fractions;
+substitution method; integration by parts; reduction formulae; inﬁnite and
+improper integrals; plane polar coordinates; integral inequalities; applications
+of integration
+2.3
+2.4Exercises
+Hints and answers76
+81
+3
+3.1
+3.2Complex numbers and hyperbolic functions
+The need for complex numbers
+Manipulation of complex numbers83
+83
+85
+Addition and subtraction; modulus and argument; multiplication; complex
+conjugate; division
+3.3
+Polar representation of complex numbers
+92
+Multiplication and division in polar form
+3.4
+de Moivre’s theorem
+95
+trigonometric identities; ﬁnding the nth roots of unity; solving polynomial
+equations
+3.5
+3.6
+3.7
+Complex logarithms and complex powers
+Applications to diﬀerentiation and integration
+Hyperbolic functions
+99
+101
+102
+Deﬁnitions; hyperbolic–trigonometric analogies; identities of hyperbolic
+functions; solving hyperbolic equations; inverses of hyperbolic functions;
+calculus of hyperbolic functions
+3.8
+3.9Exercises
+Hints and answers109
+113
+4
+4.1
+4.2Series and limits
+Series
+Summation of series115
+115
+116
+Arithmetic series; geometric series; arithmetico-geometric series; the diﬀerence
+method; series involving natural numbers; transformation of series
+4.3
+Convergence of inﬁnite series
+124
+Absolute and conditional convergence; series containing only real positive
+terms; alternating series test
+4.4
+4.5
+Operations with series
+Power series
+131
+131
+Convergence of power series; operations with power series
+4.6
+Taylor series
+136
+Taylor’s theorem; approximation errors; standard Maclaurin series
+4.7
+4.8
+4.9
+Evaluation of limits
+Exercises
+Hints and answers
+141
+144
+149
+viCONTENTS
+5Partial diﬀerentiation
+151
+5.1Deﬁnition of the partial derivative151
+5.2The total diﬀerential and total derivative153
+5.3Exact and inexact diﬀerentials155
+5.4Useful theorems of partial diﬀerentiation157
+5.5The chain rule157
+5.6Change of variables158
+5.7Taylor’s theorem for many-variable functions160
+5.8Stationary values of many-variable functions162
+5.9Stationary values under constraints167
+5.10Envelopes173
+5.11Thermodynamic relations176
+5.12Diﬀerentiation of integrals178
+5.13Exercises179
+5.14Hints and answers185
+6Multiple integrals187
+6.1Double integrals187
+6.2Triple integrals190
+6.3Applications of multiple integrals191
+Areas and volumes; masses, centres of mass and centroids; Pappus’ theorems;
+moments of inertia; mean values of functions
+6.4
+Change of variables in multiple integrals
+199
+Change
+ ∞ −x2 of variables in double integrals; evaluation of the integral I =
+e dx; change of variables in triple integrals; general properties of
+−∞
+Jacobians
+6.5Exercises207
+6.6Hints and answers211
+7Vector algebra212
+7.1Scalars and vectors212
+7.2Addition and subtraction of vectors213
+7.3Multiplication by a scalar214
+7.4Basis vectors and components217
+7.5Magnitude of a vector218
+Multiplication of vectors219
+7.6
+Scalar product; vector product; scalar triple product; vector triple product
+viiCONTENTS
+7.7
+7.8
+Equations of lines, planes and spheres
+Using vectors to ﬁnd distances
+226
+229
+Point to line; point to plane; line to line; line to plane
+7.9
+7.10
+7.11Reciprocal vectors
+Exercises
+Hints and answers233
+234
+240
+8
+8.1Matrices and vector spaces
+Vector spaces241
+242
+Basis vectors; inner product; some useful inequalities
+8.2
+8.3
+8.4
+Linear operators
+Matrices
+Basic matrix algebra
+247
+249
+250
+Matrix addition; multiplication by a scalar; matrix multiplication
+8.5
+8.6
+8.7
+8.8
+8.9
+Functions of matrices
+The transpose of a matrix
+The complex and Hermitian conjugates of a matrix
+The trace of a matrix
+The determinant of a matrix
+255
+255
+256
+258
+259
+Properties of determinants
+8.10
+8.11
+8.12
+The inverse of a matrix
+The rank of a matrix
+Special types of square matrix
+263
+267
+268
+Diagonal; triangular; symmetric and antisymmetric; orthogonal; Hermitian
+and anti-Hermitian; unitary; normal
+8.13
+Eigenvectors and eigenvalues
+272
+Of a normal matrix; of Hermitian and anti-Hermitian matrices; of a unitary
+matrix; of a general square matrix
+8.14
+Determination of eigenvalues and eigenvectors
+280
+Degenerate eigenvalues
+8.15
+8.16
+8.17
+Change of basis and similarity transformations
+Diagonalisation of matrices
+Quadratic and Hermitian forms
+282
+285
+288
+Stationary properties of the eigenvectors; quadratic surfaces
+8.18
+Simultaneous linear equations
+292
+Range; null space; N simultaneous linear equations in N unknowns; singular
+value decomposition
+8.19
+8.20Exercises
+Hints and answers307
+314
+9
+9.1
+9.2Normal modes
+Typical oscillatory systems
+Symmetry and normal modes316
+317
+322
+viiiCONTENTS
+9.3
+9.4
+9.5Rayleigh–Ritz method
+Exercises
+Hints and answers327
+329
+332
+10
+10.1Vector calculus
+Diﬀerentiation of vectors334
+334
+Composite vector expressions; diﬀerential of a vector
+10.2
+10.3
+10.4
+10.5
+10.6
+10.7
+Integration of vectors
+Space curves
+Vector functions of several arguments
+Surfaces
+Scalar and vector ﬁelds
+Vector operators
+339
+340
+344
+345
+347
+347
+Gradient of a scalar ﬁeld; divergence of a vector ﬁeld; curl of a vector ﬁeld
+10.8
+Vector operator formulae
+354
+Vector operators acting on sums and products; combinations of grad, div and
+curl
+10.9 Cylindrical and spherical polar coordinates
+10.10 General curvilinear coordinates
+10.11 Exercises
+10.12 Hints and answers357
+364
+369
+375
+11
+11.1377
+377
+Line, surface and volume integrals
+Line integrals
+Evaluating line integrals; physical examples; line integrals with respect to a
+scalar
+11.2
+11.3
+11.4
+11.5
+Connectivity of regions
+Green’s theorem in a plane
+Conservative ﬁelds and potentials
+Surface integrals
+383
+384
+387
+389
+Evaluating surface integrals; vector areas of surfaces; physical examples
+11.6
+Volume integrals
+396
+Volumes of three-dimensional regions
+11.7
+11.8
+Integral forms for grad, div and curl
+Divergence theorem and related theorems
+398
+401
+Green’s theorems; other related integral theorems; physical applications
+11.9
+Stokes’ theorem and related theorems
+406
+Related integral theorems; physical applications
+11.10 Exercises
+11.11 Hints and answers409
+414
+12
+12.1415
+415
+Fourier series
+The Dirichlet conditions
+ixCONTENTS
+12.2 The Fourier coeﬃcients
+12.3 Symmetry considerations
+12.4 Discontinuous functions
+12.5 Non-periodic functions
+12.6 Integration and diﬀerentiation
+12.7 Complex Fourier series
+12.8 Parseval’s theorem
+12.9 Exercises
+12.10 Hints and answers417
+419
+420
+422
+424
+424
+426
+427
+431
+13
+13.1433
+433
+Integral transforms
+Fourier transforms
+The uncertainty principle; Fraunhofer diﬀraction; the Dirac δ-function;
+relation of the δ-function to Fourier transforms; properties of Fourier
+transforms; odd and even functions; convolution and deconvolution; correlation
+functions and energy spectra; Parseval’s theorem; Fourier transforms in higher
+dimensions
+13.2
+Laplace transforms
+453
+Laplace transforms of derivatives and integrals; other properties of Laplace
+transforms
+13.3
+13.4
+13.5Concluding remarks
+Exercises
+Hints and answers459
+460
+466
+14
+14.1
+14.2First-order ordinary diﬀerential equations
+General form of solution
+First-degree ﬁrst-order equations468
+469
+470
+Separable-variable equations; exact equations; inexact equations, integrat-
+ing factors; linear equations; homogeneous equations; isobaric equations;
+Bernoulli’s equation; miscellaneous equations
+14.3
+Higher-degree ﬁrst-order equations
+480
+Equations soluble for p; for x; for y; Clairaut’s equation
+14.4
+14.5Exercises
+Hints and answers484
+488
+15
+15.1Higher-order ordinary diﬀerential equations
+Linear equations with constant coeﬃcients490
+492
+Finding the complementary function yc (x); ﬁnding the particular integral
+yp (x); constructing the general solution yc (x) + yp (x); linear recurrence
+relations; Laplace transform method
+15.2
+Linear equations with variable coeﬃcients
+The Legendre and Euler linear equations; exact equations; partially known
+complementary function; variation of parameters; Green’s functions; canonical
+form for second-order equations
+x
+503CONTENTS
+15.3
+General ordinary diﬀerential equations
+518
+Dependent variable absent; independent variable absent; non-linear exact
+equations; isobaric or homogeneous equations; equations homogeneous in x
+or y alone; equations having y = Aex as a solution
+15.4
+15.5Exercises
+Hints and answers523
+529
+16
+16.1Series solutions of ordinary diﬀerential equations
+Second-order linear ordinary diﬀerential equations531
+531
+Ordinary and singular points
+16.2
+16.3
+Series solutions about an ordinary point
+Series solutions about a regular singular point
+535
+538
+Distinct roots not diﬀering by an integer; repeated root of the indicial
+equation; distinct roots diﬀering by an integer
+16.4
+Obtaining a second solution
+544
+The Wronskian method; the derivative method; series form of the second
+solution
+16.5
+16.6
+16.7Polynomial solutions
+Exercises
+Hints and answers548
+550
+553
+17
+17.1Eigenfunction methods for diﬀerential equations
+Sets of functions554
+556
+Some useful inequalities
+17.2
+17.3
+Adjoint, self-adjoint and Hermitian operators
+Properties of Hermitian operators
+559
+561
+Reality of the eigenvalues; orthogonality of the eigenfunctions; construction
+of real eigenfunctions
+17.4
+Sturm–Liouville equations
+564
+Valid boundary conditions; putting an equation into Sturm–Liouville form
+17.5
+17.6
+17.7
+17.8Superposition of eigenfunctions: Green’s functions
+A useful generalisation
+Exercises
+Hints and answers569
+572
+573
+576
+18
+18.1Special functions
+Legendre functions577
+577
+General solution for integer ; properties of Legendre polynomials
+18.2
+18.3
+18.4
+18.5
+Associated Legendre functions
+Spherical harmonics
+Chebyshev functions
+Bessel functions
+587
+593
+595
+602
+General solution for non-integer ν; general solution for integer ν; properties
+of Bessel functions
+xiCONTENTS
+18.6 Spherical Bessel functions
+18.7 Laguerre functions
+18.8 Associated Laguerre functions
+18.9 Hermite functions
+18.10 Hypergeometric functions
+18.11 Conﬂuent hypergeometric functions
+18.12 The gamma function and related functions
+18.13 Exercises
+18.14 Hints and answers614
+616
+621
+624
+628
+633
+635
+640
+646
+19
+19.1648
+648
+Quantum operators
+Operator formalism
+Commutators
+19.2
+Physical examples of operators
+656
+Uncertainty principle; angular momentum; creation and annihilation operators
+19.3
+19.4Exercises
+Hints and answers671
+674
+20
+20.1Partial diﬀerential equations: general and particular solutions
+Important partial diﬀerential equations675
+676
+The wave equation; the diﬀusion equation; Laplace’s equation; Poisson’s
+equation; Schrödinger’s equation
+20.2
+20.3
+General form of solution
+General and particular solutions
+680
+681
+First-order equations; inhomogeneous equations and problems; second-order
+equations
+20.4
+20.5
+20.6
+The wave equation
+The diﬀusion equation
+Characteristics and the existence of solutions
+693
+695
+699
+First-order equations; second-order equations
+20.7
+20.8
+20.9Uniqueness of solutions
+Exercises
+Hints and answers705
+707
+711
+21Partial diﬀerential equations: separation of variables
+and other methods
+Separation of variables: the general method
+Superposition of separated solutions
+Separation of variables in polar coordinates713
+713
+717
+725
+21.1
+21.2
+21.3
+Laplace’s equation in polar coordinates; spherical harmonics; other equations
+in polar coordinates; solution by expansion; separation of variables for
+inhomogeneous equations
+21.4
+Integral transform methods
+747
+xiiCONTENTS
+21.5
+Inhomogeneous problems – Green’s functions
+751
+Similarities to Green’s functions for ordinary diﬀerential equations; general
+boundary-value problems; Dirichlet problems; Neumann problems
+21.6
+21.7Exercises
+Hints and answers767
+773
+22
+22.1
+22.2Calculus of variations
+The Euler–Lagrange equation
+Special cases775
+776
+777
+F does not contain y explicitly; F does not contain x explicitly
+22.3
+Some extensions
+781
+Several dependent variables; several independent variables; higher-order
+derivatives; variable end-points
+22.4
+22.5
+Constrained variation
+Physical variational principles
+785
+787
+Fermat’s principle in optics; Hamilton’s principle in mechanics
+22.6 General eigenvalue problems
+22.7 Estimation of eigenvalues and eigenfunctions
+22.8 Adjustment of parameters
+22.9 Exercises
+22.10 Hints and answers790
+792
+795
+797
+801
+23
+23.1
+23.2
+23.3
+23.4803
+803
+804
+805
+806
+Integral equations
+Obtaining an integral equation from a diﬀerential equation
+Types of integral equation
+Operator notation and the existence of solutions
+Closed-form solutions
+Separable kernels; integral transform methods; diﬀerentiation
+23.5
+23.6
+23.7
+23.8
+23.9Neumann series
+Fredholm theory
+Schmidt–Hilbert theory
+Exercises
+Hints and answers813
+815
+816
+819
+823
+24
+24.1
+24.2
+24.3
+24.4
+24.5
+24.6
+24.7
+24.8Complex variables
+Functions of a complex variable
+The Cauchy–Riemann relations
+Power series in a complex variable
+Some elementary functions
+Multivalued functions and branch cuts
+Singularities and zeros of complex functions
+Conformal transformations
+Complex integrals824
+825
+827
+830
+832
+835
+837
+839
+845
+xiiiCONTENTS
+24.9 Cauchy’s theorem
+24.10 Cauchy’s integral formula
+24.11 Taylor and Laurent series
+24.12 Residue theorem
+24.13 Deﬁnite integrals using contour integration
+24.14 Exercises
+24.15 Hints and answers849
+851
+853
+858
+861
+867
+870
+25
+25.1
+25.2
+25.3
+25.4
+25.5
+25.6
+25.7
+25.8871
+871
+876
+879
+882
+884
+888
+895
+905
+Applications of complex variables
+Complex potentials
+Applications of conformal transformations
+Location of zeros
+Summation of series
+Inverse Laplace transform
+Stokes’ equation and Airy integrals
+WKB methods
+Approximations to integrals
+Level lines and saddle points; steepest descents; stationary phase
+25.9 Exercises
+25.10 Hints and answers920
+925
+26
+Tensors
+26.1 Some notation
+26.2 Change of basis
+26.3 Cartesian tensors
+26.4 First- and zero-order Cartesian tensors
+26.5 Second- and higher-order Cartesian tensors
+26.6 The algebra of tensors
+26.7 The quotient law
+26.8 The tensors δij and ijk
+26.9 Isotropic tensors
+26.10 Improper rotations and pseudotensors
+26.11 Dual tensors
+26.12 Physical applications of tensors
+26.13 Integral theorems for tensors
+26.14 Non-Cartesian coordinates
+26.15 The metric tensor
+26.16 General coordinate transformations and tensors
+26.17 Relative tensors
+26.18 Derivatives of basis vectors and Christoﬀel symbols
+26.19 Covariant diﬀerentiation
+26.20 Vector operators in tensor form927
+928
+929
+930
+932
+935
+938
+939
+941
+944
+946
+949
+950
+954
+955
+957
+960
+963
+965
+968
+971
+xivCONTENTS
+26.21 Absolute derivatives along curves
+26.22 Geodesics
+26.23 Exercises
+26.24 Hints and answers975
+976
+977
+982
+27
+27.1984
+985
+Numerical methods
+Algebraic and transcendental equations
+Rearrangement of the equation; linear interpolation; binary chopping;
+Newton–Raphson method
+27.2
+27.3
+Convergence of iteration schemes
+Simultaneous linear equations
+992
+994
+Gaussian elimination; Gauss–Seidel iteration; tridiagonal matrices
+27.4
+Numerical integration
+1000
+Trapezium rule; Simpson’s rule; Gaussian integration; Monte Carlo methods
+27.5
+27.6
+Finite diﬀerences
+Diﬀerential equations
+1019
+1020
+Diﬀerence equations; Taylor series solutions; prediction and correction;
+Runge–Kutta methods; isoclines
+27.7 Higher-order equations
+27.8 Partial diﬀerential equations
+27.9 Exercises
+27.10 Hints and answers1028
+1030
+1033
+1039
+28
+28.11041
+1041
+Group theory
+Groups
+Deﬁnition of a group; examples of groups
+28.2
+28.3
+28.4
+28.5
+28.6
+28.7
+Finite groups
+Non-Abelian groups
+Permutation groups
+Mappings between groups
+Subgroups
+Subdividing a group
+1049
+1052
+1056
+1059
+1061
+1063
+Equivalence relations and classes; congruence and cosets; conjugates and
+classes
+28.8
+28.9Exercises
+Hints and answers1070
+1074
+29
+29.1
+29.2
+29.3
+29.4
+29.5Representation theory
+Dipole moments of molecules
+Choosing an appropriate formalism
+Equivalent representations
+Reducibility of a representation
+The orthogonality theorem for irreducible representations1076
+1077
+1078
+1084
+1086
+1090
+xvCONTENTS
+29.6
+Characters
+1092
+Orthogonality property of characters
+29.7
+Counting irreps using characters
+1095
+Summation rules for irreps
+29.8 Construction of a character table
+29.9 Group nomenclature
+29.10 Product representations
+29.11 Physical applications of group theory
+1100
+1102
+1103
+1105
+Bonding in molecules; matrix elements in quantum mechanics; degeneracy of
+normal modes; breaking of degeneracies
+29.12 Exercises
+29.13 Hints and answers1113
+1117
+30
+30.1
+30.21119
+1119
+1124
+Probability
+Venn diagrams
+Probability
+Axioms and theorems; conditional probability; Bayes’ theorem
+30.3
+30.4
+Permutations and combinations
+Random variables and distributions
+1133
+1139
+Discrete random variables; continuous random variables
+30.5
+Properties of distributions
+1143
+Mean; mode and median; variance and standard deviation; moments; central
+moments
+30.6
+30.7
+Functions of random variables
+Generating functions
+1150
+1157
+Probability generating functions; moment generating functions; characteristic
+functions; cumulant generating functions
+30.8
+Important discrete distributions
+1168
+Binomial; geometric; negative binomial; hypergeometric; Poisson
+30.9
+Important continuous distributions
+1179
+Gaussian; log-normal; exponential; gamma; chi-squared; Cauchy; Breit–
+Wigner; uniform
+30.10 The central limit theorem
+30.11 Joint distributions
+1195
+1196
+Discrete bivariate; continuous bivariate; marginal and conditional distributions
+30.12 Properties of joint distributions
+1199
+Means; variances; covariance and correlation
+30.13 Generating functions for joint distributions
+30.14 Transformation of variables in joint distributions
+30.15 Important joint distributions
+1205
+1206
+1207
+Multinominal; multivariate Gaussian
+30.16 Exercises
+30.17 Hints and answers
+1211
+1219
+xviCONTENTS
+31
+31.1
+31.2
+Statistics
+Experiments, samples and populations
+Sample statistics
+1221
+1221
+1222
+Averages; variance and standard deviation; moments; covariance and correla-
+tion
+31.3
+Estimators and sampling distributions
+1229
+Consistency, bias and eﬃciency; Fisher’s inequality; standard errors; conﬁ-
+dence limits
+31.4
+Some basic estimators
+1243
+Mean; variance; standard deviation; moments; covariance and correlation
+31.5
+Maximum-likelihood method
+1255
+ML estimator; transformation invariance and bias; eﬃciency; errors and
+conﬁdence limits; Bayesian interpretation; large-N behaviour; extended
+ML method
+31.6
+The method of least squares
+1271
+Linear least squares; non-linear least squares
+31.7
+Hypothesis testing
+1277
+Simple and composite hypotheses; statistical tests; Neyman–Pearson; gener-
+alised likelihood-ratio; Student’s t; Fisher’s F; goodness of ﬁt
+31.8
+31.9
+Exercises 1298
+Hints and answers 1303

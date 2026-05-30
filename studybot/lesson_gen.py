@@ -43,10 +43,10 @@ _SYSTEM = (
     "Use US English. Do not invent references or page numbers. "
     "The concept section must thoroughly explain the theoretical framework, derivation context, "
     "and limits of applicability (aim for ~400-500 words). "
-    "Each equation must include its standard name, its LaTeX form, and a comprehensive dictionary "
-    "of variables including units and physical interpretations. "
-    "Worked examples must be advanced, multi-step problems showcasing complex algebraic manipulation "
-    "or calculus integration steps. "
+    "Each equation must include its standard name, its LaTeX form, and a comprehensive list "
+    "of its variables (each as a symbol with its meaning, including units and physical interpretations). "
+    "Provide exactly two worked examples, each an advanced, multi-step problem showcasing complex "
+    "algebraic manipulation or calculus integration steps. "
     "Pitfalls and intuition should focus on subtle, high-level conceptual misunderstandings."
 )
 
@@ -62,7 +62,20 @@ _LESSON_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "name": {"type": "string"},
                     "latex": {"type": "string"},
-                    "vars": {"type": "object", "additionalProperties": {"type": "string"}},
+                    # A list of {symbol, meaning} pairs rather than a free-form map:
+                    # Anthropic structured outputs reject `additionalProperties: <schema>`.
+                    # Normalized back to a {symbol: meaning} dict in _upsert_lesson.
+                    "vars": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "symbol": {"type": "string"},
+                                "meaning": {"type": "string"},
+                            },
+                            "required": ["symbol", "meaning"],
+                        },
+                    },
                 },
                 "required": ["name", "latex"],
             },
@@ -114,7 +127,7 @@ def _topic_payload(conn: sqlite3.Connection, topic_id: int) -> dict:
     }
 
 
-def _build_user_text(topic: dict) -> str:
+def _build_user_text(topic: dict, grounding_md: str = "") -> str:
     lines = [
         f"Topic: {topic['title']}",
         f"Code: {topic['code']}",
@@ -123,13 +136,46 @@ def _build_user_text(topic: dict) -> str:
         lines.append(f"Module: {topic['parent_title']}")
     if topic.get("content"):
         lines.append(f"Spec/references: {topic['content']}")
+    if grounding_md:
+        lines.append("")
+        lines.append(
+            "SOURCE MATERIAL from the student's own textbooks (each block is tagged "
+            "[Book · p.N]). Ground your explanation, equations, notation and worked "
+            "examples in this material wherever it is relevant — match its conventions "
+            "and rigor. Do NOT add inline citations or page numbers in your prose; the "
+            "app records the sources separately. If the material doesn't cover part of "
+            "the topic, fall back to standard physics."
+        )
+        lines.append("")
+        lines.append(grounding_md)
     lines.append("")
     lines.append("Write a lesson card with the five sections defined in the schema.")
     return "\n".join(lines)
 
 
-def _upsert_lesson(conn: sqlite3.Connection, topic_id: int, data: dict, model: str) -> None:
+def _vars_to_map(vars_val: Any) -> dict:
+    """Equation vars come back as [{symbol, meaning}, ...] (Anthropic-portable shape);
+    legacy lessons / other providers may still return a {symbol: meaning} map. Normalize
+    either to a map so equations_json, the formulas table, and the UI all stay unchanged."""
+    if isinstance(vars_val, dict):
+        return vars_val
+    out: dict = {}
+    if isinstance(vars_val, list):
+        for v in vars_val:
+            if isinstance(v, dict):
+                sym = (v.get("symbol") or v.get("name") or "").strip()
+                if sym:
+                    out[sym] = v.get("meaning") or v.get("description") or ""
+    return out
+
+
+def _upsert_lesson(conn: sqlite3.Connection, topic_id: int, data: dict, model: str,
+                   sources: list | None = None) -> None:
+    for eq in data.get("equations", []):
+        if isinstance(eq, dict):
+            eq["vars"] = _vars_to_map(eq.get("vars"))
     equations_json = json.dumps(data.get("equations", []), separators=(",", ":"))
+    sources_json = json.dumps(sources or [], separators=(",", ":"))
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     
     # --- ADD THIS HELPER BLOCK TO MAP THE NEW LLM SCHEMA TO THE OLD DB COLUMNS ---
@@ -152,8 +198,8 @@ def _upsert_lesson(conn: sqlite3.Connection, topic_id: int, data: dict, model: s
     conn.execute(
         """
         INSERT INTO lessons (topic_id, concept_md, equations_json, worked_examples_md,
-                             pitfalls_md, intuition_md, generated_at, model)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                             pitfalls_md, intuition_md, generated_at, model, sources_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(topic_id) DO UPDATE SET
             concept_md = excluded.concept_md,
             equations_json = excluded.equations_json,
@@ -161,7 +207,8 @@ def _upsert_lesson(conn: sqlite3.Connection, topic_id: int, data: dict, model: s
             pitfalls_md = excluded.pitfalls_md,
             intuition_md = excluded.intuition_md,
             generated_at = excluded.generated_at,
-            model = excluded.model
+            model = excluded.model,
+            sources_json = excluded.sources_json
         """,
         (
             topic_id,
@@ -172,8 +219,9 @@ def _upsert_lesson(conn: sqlite3.Connection, topic_id: int, data: dict, model: s
             data.get("intuition_md", ""),
             now,
             model,
+            sources_json,
         ),
-    )   
+    )
     # Clear & re-insert formulas for this topic (cheap; equations rarely > ~10)
     conn.execute("DELETE FROM formulas WHERE topic_id = ?", (topic_id,))
     for eq in data.get("equations", []):
@@ -203,6 +251,11 @@ def get_lesson(topic_id: int) -> dict | None:
         ).fetchone()
     if not row:
         return None
+    # sources_json may be absent on lessons written before grounding existed.
+    try:
+        sources = json.loads(row["sources_json"] or "[]")
+    except (KeyError, IndexError, TypeError):
+        sources = []
     return {
         "topic_id": row["topic_id"],
         "concept_md": row["concept_md"] or "",
@@ -212,14 +265,20 @@ def get_lesson(topic_id: int) -> dict | None:
         "intuition_md": row["intuition_md"] or "",
         "generated_at": row["generated_at"],
         "model": row["model"],
+        "sources": sources,
     }
 
 
-def generate_lesson(topic_id: int, *, model: str | None = None, force: bool = False) -> dict:
+def generate_lesson(topic_id: int, *, model: str | None = None, force: bool = False,
+                    grounded: bool = False) -> dict:
     """Generate (or regenerate) a lesson for a topic; write to DB; return the lesson dict.
 
     If a lesson already exists and force=False, returns the cached lesson without
     calling the LLM.
+
+    When grounded=True, relevant excerpts from the student's own parsed textbook PDFs
+    are retrieved and woven into the prompt, and the source citations are stored on
+    the lesson. Falls back to an ungrounded lesson if nothing is parsed/relevant yet.
     """
     if not force:
         existing = get_lesson(topic_id)
@@ -227,12 +286,22 @@ def generate_lesson(topic_id: int, *, model: str | None = None, force: bool = Fa
             return existing
 
     provider, use_model = resolve_provider_and_model(model)
-    log.debug("lesson_gen topic=%s provider=%s model=%s", topic_id, provider, use_model)
+    log.debug("lesson_gen topic=%s provider=%s model=%s grounded=%s",
+              topic_id, provider, use_model, grounded)
 
     with connect() as conn:
         topic = _topic_payload(conn, topic_id)
 
-    user_text = _build_user_text(topic)
+    grounding_md, sources = "", []
+    if grounded:
+        try:
+            from . import grounding as _grounding
+            gr = _grounding.retrieve_grounding(topic_id)
+            grounding_md, sources = gr.get("markdown", ""), gr.get("sources", [])
+        except Exception as e:  # grounding must never block lesson generation
+            log.warning("grounding retrieval failed for topic %s: %s", topic_id, e)
+
+    user_text = _build_user_text(topic, grounding_md)
     raw = dispatch_json(
         provider=provider,
         model=use_model,
@@ -252,7 +321,7 @@ def generate_lesson(topic_id: int, *, model: str | None = None, force: bool = Fa
     }
 
     with connect() as conn:
-        _upsert_lesson(conn, topic_id, data, use_model)
+        _upsert_lesson(conn, topic_id, data, use_model, sources=sources)
         conn.commit()
 
     return get_lesson(topic_id)

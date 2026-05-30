@@ -5,6 +5,11 @@ import { Icon, masteryVar, useData } from "./lib.jsx";
 import { getRoadmap, getReview, reviewMark } from "./api.js";
 
 const isMaths = (code) => code === "PHYS107" || code === "PHYS108";
+const TIERS = {
+  foundational: { label: "Foundational", cls: "high" },
+  core: { label: "Core", cls: "med" },
+  later: { label: "Later", cls: "low" },
+};
 const KIND_LAUNCH = { derivation: "derive", sanity_check: "sanity", misconception: "misconception" };
 const KIND_LABEL = { derivation: "derive", sanity_check: "sanity", misconception: "misconcept" };
 
@@ -50,24 +55,22 @@ export function Roadmap({ subjectId, navigate, openTopic, launchPractice }) {
   }[status];
   const statusCls = { on: "status-on", behind: "status-behind", critical: "status-critical" }[status];
 
+  // One module per week (deep focus): fill `hours`/week until a module is done,
+  // then start the next module in a fresh week. No interleaving, no slivers.
   const plan = useMemo(() => {
-    const queue = modules.map(m => ({ code: m.code, title: m.name, rem: moduleHours(m) })).filter(x => x.rem > 0.2);
-    const weeks = []; let qi = 0, guard = 0;
-    for (let w = 0; w < weeksLeft && qi < queue.length && guard < 200; w++) {
-      let cap = hours; const items = [];
-      while (cap > 0.2 && qi < queue.length && guard < 200) {
-        guard++;
-        const cur = queue[qi];
-        const take = Math.min(cap, cur.rem);
-        const ex = items.find(it => it.code === cur.code);
-        if (ex) ex.h += take; else items.push({ code: cur.code, title: cur.title, h: take });
-        cur.rem -= take; cap -= take;
-        if (cur.rem <= 0.2) qi++;
+    const weeks = [];
+    for (const m of modules) {
+      let rem = moduleHours(m);
+      if (rem <= 0.2) continue;
+      let guard = 0;
+      while (rem > 0.2 && guard++ < 60) {
+        const h = Math.min(hours, rem);
+        weeks.push([{ code: m.code, title: m.name, h }]);
+        rem -= h;
       }
-      weeks.push(items);
     }
     return weeks;
-  }, [hours, weeksLeft, target, modules]);
+  }, [hours, modules]);
 
   if (loading) return <div className="page page-enter"><div className="panel" style={{ padding: 24 }}>Loading roadmap…</div></div>;
   if (error || !roadmap || !roadmap.ok) return <div className="page page-enter"><div className="panel" style={{ padding: 24, color: "var(--bad)" }}>Couldn’t load roadmap{error ? `: ${error}` : ""}.</div></div>;
@@ -116,8 +119,8 @@ export function Roadmap({ subjectId, navigate, openTopic, launchPractice }) {
           <div style={{ marginTop: 16 }}>
             {modules.map((m, i) => {
               const pct = Math.round(m.mastery_pct);
-              const pri = i < 2 ? "high" : i < 5 ? "med" : "low";
-              const priLabel = pri === "high" ? "Priority" : pri === "med" ? "Core" : "Later";
+              const tier = TIERS[m.tier] || TIERS.core;
+              const pri = tier.cls, priLabel = tier.label;
               const left = (m.leaves || []).filter(l => l.score < 0.7);
               const mastered = (m.leaves || []).filter(l => l.score >= 0.7).length;
               const mh = Math.round(moduleHours(m));
@@ -128,7 +131,7 @@ export function Roadmap({ subjectId, navigate, openTopic, launchPractice }) {
                     <span className="mr-rank">{i + 1}</span>
                     <span className={"mr-caret" + (open ? " open" : "")}><Icon name="arrow" size={13} /></span>
                     <div className="mr-info">
-                      <div className="mr-title"><span className="mr-code">{m.code}</span> {m.name.replace(m.code, "").replace(/^[\s—-]+/, "")}{isMaths(m.code) && <span className="mr-found">foundational</span>}</div>
+                      <div className="mr-title"><span className="mr-code">{m.code}</span> {m.name.replace(m.code, "").replace(/^[\s—-]+/, "")}</div>
                       <div className="mr-meta">
                         <span className={"priority " + pri}>{priLabel}</span>
                         &nbsp;&nbsp;{mastered} mastered · {left.length} to go · ~{mh}h
