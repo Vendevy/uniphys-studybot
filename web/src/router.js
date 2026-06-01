@@ -2,7 +2,7 @@
    deep-links and the browser back button all work. No router dependency. */
 import { useState, useEffect, useCallback } from "react";
 
-export const TABS = ["dashboard", "study", "learn", "formulas", "notebook", "roadmap", "work", "settings"];
+export const TABS = ["dashboard", "study", "import", "learn", "formulas", "notebook", "roadmap", "work", "settings"];
 
 export function tabFromPath(pathname) {
   const seg = (pathname || "/").split("/").filter(Boolean)[0] || "dashboard";

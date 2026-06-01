@@ -142,3 +142,14 @@ export const drillHarvest = (payload) => postJSON("/api/drill/harvest", payload)
 
 /* ---- Review ---- */
 export const reviewMark = (payload) => postJSON("/api/review/mark", payload);
+
+/* ---- Imported questions (user-supplied, token-free) ---- */
+export const importQuestions = (payload) => postJSON("/api/questions/import", payload);
+export const getImportedQuestions = (subjectId) => getJSON("/api/questions/imported" + qs({ subject_id: subjectId }));
+export const deleteQuestion = (id) => del("/api/questions/" + encodeURIComponent(id));
+export const checkAnswer = (questionId, finalAnswer) => postJSON("/api/questions/check", { question_id: questionId, final_answer: finalAnswer });
+export function uploadQuestionImage(questionId, file) {
+  const fd = new FormData();
+  fd.append("file", file);
+  return req("POST", "/api/questions/" + encodeURIComponent(questionId) + "/image", fd);
+}

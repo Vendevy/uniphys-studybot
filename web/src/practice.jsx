@@ -125,7 +125,7 @@ function DerivationTrainer({ formulaId, onClose }) {
           <div className="ds-body">
             <div className="ds-instruction"><MathText>{steps[idx].prompt}</MathText></div>
             <MathField className="deriv-input" value={input} onChange={setInput}
-              placeholder="Type the next line of working… LaTeX in $…$ allowed." />
+              placeholder="Type the next line of working — / for fractions, ^ for powers, sqrt for roots." />
             {hints.length > 0 && (
               <div className="hint-stack">
                 {hints.map((h, i) => (
@@ -209,7 +209,8 @@ function Drill({ startParams, onClose }) {
         <div className="drill-q" key={i}>
           <div className="dq-prompt"><span className="dq-n mono">{i + 1}</span><MathText>{p.prompt}</MathText></div>
           {!revealed[i] ? (<>
-            <MathField className="deriv-input" value={answers[i] || ""} onChange={v => setAnswers(a => ({ ...a, [i]: v }))}
+            <textarea className="deriv-input" value={answers[i] || ""}
+              onChange={e => setAnswers(a => ({ ...a, [i]: e.target.value }))}
               placeholder="Explain your reasoning…" />
             <button className="btn btn-primary" style={{ marginTop: 10, opacity: (answers[i] || "").trim() ? 1 : .5 }}
               disabled={!(answers[i] || "").trim()} onClick={() => checkPart(i)}>

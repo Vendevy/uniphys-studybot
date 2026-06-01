@@ -28,6 +28,8 @@ data/*.log
 questions_repaired.csv
 Learn — UniPhys.html
 Learn — UniPhys_files/
+# User-uploaded diagram images for imported questions (runtime data, keyed by qid).
+data/question_images/
 
 # Node / front-end build
 node_modules/

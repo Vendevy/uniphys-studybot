@@ -8,6 +8,7 @@ import { getSubjects } from "./api.js";
 
 import { Dashboard } from "./dashboard.jsx";
 import { Study } from "./study.jsx";
+import { ImportQuestions } from "./import.jsx";
 import { Learn } from "./learn.jsx";
 import { Formulas } from "./formulas.jsx";
 import { Notebook } from "./notebook.jsx";
@@ -22,6 +23,7 @@ import { TimerProvider, TimerChrome } from "./timer.jsx";
 const NAV = [
   { id: "dashboard", label: "Dashboard", icon: "dashboard" },
   { id: "study", label: "Study", icon: "study" },
+  { id: "import", label: "Import", icon: "plus" },
   { id: "learn", label: "Learn", icon: "learn" },
   { id: "formulas", label: "Formulas", icon: "spark" },
   { id: "notebook", label: "Notebook", icon: "book" },
@@ -119,6 +121,7 @@ export function App() {
 
       {tab === "dashboard" && <Dashboard {...screenProps} />}
       {tab === "study" && <Study {...screenProps} onConsolidate={setConsolidate} />}
+      {tab === "import" && <ImportQuestions {...screenProps} />}
       {tab === "learn" && <Learn {...screenProps} topic={learnTopic} setTopic={setLearnTopic} />}
       {tab === "formulas" && <Formulas {...screenProps} />}
       {tab === "notebook" && <Notebook {...screenProps} />}

@@ -2,7 +2,7 @@
    start → poll build-status → question → submit-stream (SSE grading) → graded → next.
    Mock paper lives in studyflows.jsx (MockPaper). */
 import { useState, useEffect, useRef } from "react";
-import { Icon, MathText, Markdown, MathField, LineChart, useData, modCombo, masteryVar } from "./lib.jsx";
+import { Icon, MathText, Markdown, MathField, LineChart, useData, modCombo, masteryVar, QuestionFigure } from "./lib.jsx";
 import { studyStart, studyResume, studyTopics, markLearned, buildStatusURL, getJSON, postSSE, studySkip, studyFlag, studyComplete, studyDiscard, getModelOptions, getPapers } from "./api.js";
 import { MockPaper } from "./studyflows.jsx";
 
@@ -19,15 +19,6 @@ function relTime(ts) {
   if (s < 3600) return Math.floor(s / 60) + "m ago";
   if (s < 86400) return Math.floor(s / 3600) + "h ago";
   return Math.floor(s / 86400) + "d ago";
-}
-
-function QuestionFigure({ figure, dir }) {
-  if (!figure) return null;
-  const svg = typeof figure === "string" ? figure : (figure.svg || figure.html);
-  if (svg && typeof svg === "string") {
-    return <div className="q-figure" dangerouslySetInnerHTML={{ __html: svg }} />;
-  }
-  return null;
 }
 
 export function Study({ dir, subjectId, onConsolidate }) {
@@ -376,7 +367,7 @@ export function Study({ dir, subjectId, onConsolidate }) {
 
       <div className="answer-area">
         <MathField value={answer} onChange={setAnswer}
-          placeholder="Type your working here. LaTeX in $…$ renders live. Show every step — partial credit is awarded per marking point." />
+          placeholder="Type your working — / for fractions, ^ for powers, sqrt for roots. Show every step; partial credit is per marking point." />
         <div className="final-answer">
           <label>Final answer (SymPy check)</label>
           <input value={finalAns} onChange={e => setFinalAns(e.target.value)} placeholder="e.g.  sqrt(w0^2 - 2*beta^2)" />

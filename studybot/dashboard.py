@@ -1535,6 +1535,10 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self._handle_topic_detail(topic_id)
         elif path == "/paper-pdf":
             self._handle_paper_pdf(qs)
+        elif path == "/api/questions/imported":
+            self._handle_imported_questions(qs)
+        elif path.startswith("/api/questions/image/"):
+            self._handle_question_image_serve(path[len("/api/questions/image/"):])
         elif path.startswith("/api/"):
             self.send_error(404)
         else:
@@ -1598,12 +1602,21 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         elif path.startswith("/api/learn/grounding/") and path.endswith("/parse"):
             topic_id = path[len("/api/learn/grounding/"):-len("/parse")]
             self._handle_grounding_parse(topic_id)
+        elif path == "/api/questions/import":
+            self._handle_questions_import()
+        elif path == "/api/questions/check":
+            self._handle_question_check()
+        elif path.startswith("/api/questions/") and path.endswith("/image"):
+            qid = path[len("/api/questions/"):-len("/image")]
+            self._handle_question_image_upload(qid)
         else:
             self.send_error(404)
 
     def do_DELETE(self):
         path = urlparse(self.path).path
-        if path.startswith("/api/learn/pdf/"):
+        if path.startswith("/api/questions/"):
+            self._handle_delete_question(path[len("/api/questions/"):].strip("/"))
+        elif path.startswith("/api/learn/pdf/"):
             pdf_id = path.split("/")[-1]
             self._handle_learn_delete_pdf(pdf_id)
         else:
@@ -4226,6 +4239,261 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
                 conn.execute("DELETE FROM pdfs WHERE id = ?", (pdf_id,))
                 conn.commit()
             
+            self._send_json({"ok": True})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    # ---- Imported questions (user-supplied, token-free) ----------------------
+    # The user formats questions in their own ChatGPT/Claude session (see the
+    # Import tab's copy-prompt) and pastes the resulting JSON here. Nothing in
+    # this group calls an LLM: storage is a plain INSERT, checking is SymPy.
+
+    _IMAGE_TYPES = {
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
+    }
+
+    def _handle_questions_import(self):
+        """Insert one or more user-imported questions (source='imported').
+
+        Mirrors the generated-question INSERT in daily.py, minus the LLM. Accepts
+        either a single question object or an array under `questions`."""
+        try:
+            data = self._read_json() or {}
+            subject_id = self._resolve_subject_id(data.get("subject_id"))
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject configured"})
+                return
+            items = data.get("questions")
+            if isinstance(items, dict):
+                items = [items]
+            if not isinstance(items, list) or not items:
+                self._send_json({"ok": False, "error": "No questions provided"})
+                return
+            ids = []
+            with connect() as conn:
+                for raw in items:
+                    if not isinstance(raw, dict):
+                        continue
+                    text = (raw.get("text") or "").strip()
+                    if not text:
+                        continue
+                    try:
+                        marks = int(raw.get("marks") or 0)
+                    except (TypeError, ValueError):
+                        marks = 0
+                    marks = max(0, marks)
+                    markscheme = (raw.get("markscheme") or "").strip() or None
+                    answer_expr = (raw.get("answer_expr") or "").strip() or None
+                    scenario = (raw.get("topic") or "").strip() or None
+                    cur = conn.execute(
+                        "INSERT INTO questions(subject_id, source, text, marks, markscheme, "
+                        "figure, scenario, mode, misconceptions, answer_expr) "
+                        "VALUES(?, 'imported', ?, ?, ?, NULL, ?, NULL, NULL, ?) RETURNING id",
+                        (subject_id, text, marks, markscheme, scenario, answer_expr),
+                    )
+                    ids.append(cur.fetchone()["id"])
+                conn.commit()
+            if not ids:
+                self._send_json({"ok": False, "error": "No valid questions found (each needs text)"})
+                return
+            self._send_json({"ok": True, "ids": ids})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_imported_questions(self, qs: dict):
+        """List the user's imported questions for the current subject."""
+        try:
+            subject_id = self._resolve_subject_id((qs.get("subject_id") or [None])[0])
+            if subject_id is None:
+                self._send_json({"ok": True, "questions": []})
+                return
+            with connect() as conn:
+                rows = conn.execute(
+                    "SELECT id, text, marks, markscheme, figure, scenario, answer_expr, created_at "
+                    "FROM questions WHERE source='imported' AND subject_id=? ORDER BY id DESC",
+                    (subject_id,),
+                ).fetchall()
+            out = []
+            for r in rows:
+                fig = json.loads(r["figure"]) if r["figure"] else None
+                out.append({
+                    "id": r["id"],
+                    "text": r["text"],
+                    "marks": r["marks"],
+                    "markscheme": r["markscheme"] or "",
+                    "topic": r["scenario"] or "",
+                    "has_answer": bool(r["answer_expr"]),
+                    "has_image": bool(isinstance(fig, dict) and fig.get("img")),
+                    "figure": fig,
+                    "created_at": r["created_at"],
+                })
+            self._send_json({"ok": True, "questions": out})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_question_check(self):
+        """Token-free SymPy equivalence check of a typed final answer.
+
+        Reuses symbolic.equivalent (the same checker grade.py feeds the LLM as a
+        hint). Returns correct / incorrect / unknown (couldn't parse) — no LLM."""
+        try:
+            data = self._read_json() or {}
+            qid = data.get("question_id")
+            final_answer = (data.get("final_answer") or "").strip()
+            with connect() as conn:
+                row = conn.execute(
+                    "SELECT answer_expr FROM questions WHERE id=? AND source='imported'",
+                    (qid,),
+                ).fetchone()
+            if not row:
+                self._send_json({"ok": False, "error": "Question not found"})
+                return
+            answer_expr = (row["answer_expr"] or "").strip()
+            if not answer_expr:
+                self._send_json({"ok": True, "result": "no_answer"})
+                return
+            if not final_answer:
+                self._send_json({"ok": True, "result": "unknown", "answer_expr": answer_expr})
+                return
+            from . import symbolic
+            verdict = symbolic.equivalent(final_answer, answer_expr)
+            result = "correct" if verdict is True else "incorrect" if verdict is False else "unknown"
+            self._send_json({"ok": True, "result": result, "answer_expr": answer_expr})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_question_image_upload(self, qid: str):
+        """Attach an uploaded diagram image to an imported question. The file is
+        stored on disk and the row's `figure` JSON is set to {"img": <serve-url>}."""
+        try:
+            try:
+                qid = int(qid)
+            except (TypeError, ValueError):
+                self._send_json({"ok": False, "error": "Bad question id"})
+                return
+            content_type = self.headers.get("Content-Type", "")
+            if "multipart/form-data" not in content_type:
+                self._send_json({"ok": False, "error": "Expected multipart/form-data"})
+                return
+            content_length = int(self.headers.get("Content-Length", 0))
+            if content_length > MAX_UPLOAD_BYTES:
+                self._send_json({"ok": False, "error": f"Upload too large (max {MAX_UPLOAD_BYTES // (1024 * 1024)} MB)"})
+                return
+            with connect() as conn:
+                row = conn.execute(
+                    "SELECT id FROM questions WHERE id=? AND source='imported'", (qid,),
+                ).fetchone()
+            if not row:
+                self._send_json({"ok": False, "error": "Question not found"})
+                return
+
+            body = self.rfile.read(content_length)
+            boundary = None
+            for part in content_type.split(";"):
+                part = part.strip()
+                if part.startswith("boundary="):
+                    boundary = part[9:].strip('"')
+                    break
+            if not boundary:
+                self._send_json({"ok": False, "error": "No boundary in content-type"})
+                return
+
+            # Parse multipart manually (cgi removed in 3.13), mirroring upload-pdf.
+            saved_path = None
+            for part in body.split(f"--{boundary}".encode())[1:]:
+                if part.strip() == b"--" or not part.strip():
+                    continue
+                if b"\r\n\r\n" not in part:
+                    continue
+                headers_bytes, content = part.split(b"\r\n\r\n", 1)
+                headers_str = headers_bytes.decode("utf-8", errors="ignore")
+                field_name = filename = None
+                for line in headers_str.split("\r\n"):
+                    if line.lower().startswith("content-disposition:"):
+                        for param in line.split(";"):
+                            param = param.strip()
+                            if param.startswith("name="):
+                                field_name = param[5:].strip('"')
+                            elif param.startswith("filename="):
+                                filename = param[9:].strip('"')
+                if content.endswith(b"\r\n"):
+                    content = content[:-2]
+                if field_name == "file" and filename:
+                    ext = Path(filename).suffix.lower()
+                    if ext not in self._IMAGE_TYPES:
+                        self._send_json({"ok": False, "error": "Unsupported image type"})
+                        return
+                    img_dir = config.DATA_DIR / "question_images"
+                    img_dir.mkdir(parents=True, exist_ok=True)
+                    saved_path = img_dir / f"{qid}{ext}"
+                    # Drop any prior image (possibly a different extension).
+                    for old in img_dir.glob(f"{qid}.*"):
+                        if old != saved_path:
+                            old.unlink(missing_ok=True)
+                    with open(saved_path, "wb") as f:
+                        f.write(content)
+                    break
+            if not saved_path:
+                self._send_json({"ok": False, "error": "No image file in upload"})
+                return
+            url = f"/api/questions/image/{qid}"
+            with connect() as conn:
+                conn.execute("UPDATE questions SET figure=? WHERE id=?",
+                             (json.dumps({"img": url}), qid))
+                conn.commit()
+            self._send_json({"ok": True, "img": url})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_question_image_serve(self, qid: str):
+        """Serve a stored diagram image (looked up by question id)."""
+        try:
+            qid = int(qid)
+            img_dir = config.DATA_DIR / "question_images"
+            match = next(iter(sorted(img_dir.glob(f"{qid}.*"))), None) if img_dir.exists() else None
+            if not match or not match.exists():
+                self.send_error(404, "Image not found")
+                return
+            ctype = self._IMAGE_TYPES.get(match.suffix.lower(), "application/octet-stream")
+            content = match.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(content)
+        except (ConnectionResetError, BrokenPipeError):
+            return
+        except Exception as e:
+            try:
+                self.send_error(500, str(e))
+            except (ConnectionResetError, BrokenPipeError):
+                return
+
+    def _handle_delete_question(self, qid: str):
+        """Delete a user-imported question and its diagram image. Guarded to
+        source='imported' so generated / past-paper rows can't be removed here."""
+        try:
+            try:
+                qid = int(qid)
+            except (TypeError, ValueError):
+                self._send_json({"ok": False, "error": "Bad question id"})
+                return
+            with connect() as conn:
+                row = conn.execute(
+                    "SELECT id FROM questions WHERE id=? AND source='imported'", (qid,),
+                ).fetchone()
+                if not row:
+                    self._send_json({"ok": False, "error": "Question not found"})
+                    return
+                conn.execute("DELETE FROM question_topics WHERE question_id=?", (qid,))
+                conn.execute("DELETE FROM questions WHERE id=?", (qid,))
+                conn.commit()
+            img_dir = config.DATA_DIR / "question_images"
+            if img_dir.exists():
+                for p in img_dir.glob(f"{qid}.*"):
+                    p.unlink(missing_ok=True)
             self._send_json({"ok": True})
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
