@@ -82,6 +82,10 @@ export const getSettings = () => getJSON("/api/settings");
 export const saveSettings = (settings) => postJSON("/api/settings", settings);
 export const getModelOptions = () => getJSON("/api/model-options");
 
+/* ---- Work timer: daily focus-time log (SQLite) ---- */
+export const getWorklog = () => getJSON("/api/worklog");
+export const logWork = (day, seconds) => postJSON("/api/worklog", { day, seconds });
+
 /* ---- Learn ---- */
 export const getLearnTopics = (subjectId) => getJSON("/api/learn/topics" + qs({ subject_id: subjectId }));
 export const getLesson = (topicId) => getJSON("/api/learn/lesson/" + encodeURIComponent(topicId));
@@ -108,8 +112,9 @@ export const groundingParse = (topicId, pdfId, start, end) => postJSON(`/api/lea
 
 /* ---- Study (daily) ---- */
 export const studyStart = (payload) => postJSON("/api/study/start", payload);
-export const studyResume = (subjectId) => getJSON("/api/study/resume" + qs({ subject_id: subjectId }));
+export const studyResume = (subjectId, sessionId) => getJSON("/api/study/resume" + qs({ subject_id: subjectId, session_id: sessionId }));
 export const studyTopics = (subjectId) => getJSON("/api/study/topics" + qs({ subject_id: subjectId }));
+export const markLearned = (subjectId, topicIds, learned) => postJSON("/api/study/mark-learned", { subject_id: subjectId, topic_ids: topicIds, learned });
 export const getPapers = (subjectId) => getJSON("/api/papers" + qs({ subject_id: subjectId }));
 export const buildStatusURL = (buildId) => "/api/study/build-status" + qs({ build_id: buildId });
 export const studySubmit = (payload) => postJSON("/api/study/submit", payload);

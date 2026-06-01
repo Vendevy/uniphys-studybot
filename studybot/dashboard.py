@@ -1477,6 +1477,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self._handle_search(qs)
         elif path == "/api/settings":
             self._handle_settings_get()
+        elif path == "/api/worklog":
+            self._handle_worklog_get()
         elif path == "/export/db":
             self._handle_export_db()
         elif path == "/export/notes":
@@ -1558,6 +1560,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self._handle_mock_start()
         elif path == "/api/study/mock-submit":
             self._handle_mock_submit()
+        elif path == "/api/study/mark-learned":
+            self._handle_mark_learned()
         elif path == "/api/derive/grade-step":
             self._handle_derive_grade_step()
         elif path == "/api/derive/hint":
@@ -1576,6 +1580,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self._handle_learn_upload_pdf()
         elif path == "/api/settings":
             self._handle_settings_save()
+        elif path == "/api/worklog":
+            self._handle_worklog_log()
         elif path == "/api/review/mark":
             self._handle_review_mark()
         elif path.startswith("/api/learn/pdf/") and path.endswith("/page"):
@@ -1952,7 +1958,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             with connect() as conn:
                 rows = conn.execute(
                     """
-                    SELECT t.id, t.code, t.title,
+                    SELECT t.id, t.code, t.title, t.learned,
                            COALESCE(m.score, 0.0) AS score,
                            m.last_reviewed
                     FROM topics t
@@ -1969,6 +1975,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     "title": r["title"],
                     "score": float(r["score"] or 0.0),
                     "reviewed": r["last_reviewed"] is not None,
+                    "learned": bool(r["learned"]),
                 }
                 for r in rows
             ]
@@ -2657,6 +2664,37 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
 
+    def _handle_mark_learned(self):
+        """Batch toggle the 'learned' (already-known → skip) flag for many topics.
+
+        Unlike single-topic /api/learn/toggle, this is used by the Study-tab picker
+        to mark a selection at once. The flag is separate from mastery.score: learned
+        topics are reported as mastered and dropped from auto-selection/recall, but
+        the earned score is untouched, so unmarking restores it."""
+        try:
+            data = self._read_json() or {}
+            raw = data.get("topic_ids") or []
+            learned = 1 if data.get("learned", True) else 0
+            ids: list[int] = []
+            for t in raw:
+                try:
+                    ids.append(int(t))
+                except (TypeError, ValueError):
+                    pass
+            if not ids:
+                self._send_json({"ok": False, "error": "No topic_ids"})
+                return
+            placeholders = ",".join("?" * len(ids))
+            with connect() as conn:
+                conn.execute(
+                    f"UPDATE topics SET learned = ? WHERE id IN ({placeholders})",
+                    (learned, *ids),
+                )
+                conn.commit()
+            self._send_json({"ok": True, "updated": len(ids), "learned": bool(learned)})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
     def _handle_learn_pdfs(self, qs: dict):
         """Get all PDFs for a subject."""
         try:
@@ -2913,6 +2951,34 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     )
                 conn.commit()
             self._send_json({"ok": True})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_worklog_get(self):
+        try:
+            with connect() as conn:
+                rows = conn.execute("SELECT day, seconds FROM study_time ORDER BY day").fetchall()
+            self._send_json({"ok": True, "days": {r["day"]: r["seconds"] for r in rows}})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_worklog_log(self):
+        try:
+            data = self._read_json() or {}
+            day = str(data.get("day") or "").strip()
+            seconds = int(data.get("seconds") or 0)
+            if not day or seconds <= 0:
+                self._send_json({"ok": False, "error": "day and positive seconds required"})
+                return
+            with connect() as conn:
+                conn.execute(
+                    "INSERT INTO study_time(day, seconds, updated_at) VALUES(?, ?, CURRENT_TIMESTAMP) "
+                    "ON CONFLICT(day) DO UPDATE SET seconds = seconds + excluded.seconds, updated_at = CURRENT_TIMESTAMP",
+                    (day, seconds),
+                )
+                row = conn.execute("SELECT seconds FROM study_time WHERE day = ?", (day,)).fetchone()
+                conn.commit()
+            self._send_json({"ok": True, "day": day, "seconds": row["seconds"] if row else seconds})
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
 
@@ -3568,7 +3634,7 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
                 ).fetchall()
                 leaf_rows = conn.execute(
                     """
-                    SELECT t.id, t.title, t.code, t.parent_id,
+                    SELECT t.id, t.title, t.code, t.parent_id, t.learned,
                            m.score AS score, m.next_review,
                            pg.parent_id AS module_id
                     FROM topics t
@@ -3587,7 +3653,10 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
                 mid = r["module_id"]
                 if mid not in mod_stats:
                     continue
-                s = float(r["score"] or 0.0)
+                learned = bool(r["learned"])
+                # Topics the user marked "already learned" count as fully mastered for
+                # planning, regardless of their (untouched) earned score.
+                s = 1.0 if learned else float(r["score"] or 0.0)
                 st = mod_stats[mid]
                 st["total"] += 1
                 st["scores"].append(s)
@@ -3597,7 +3666,7 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
                     st["in_progress"] += 1
                 else:
                     st["not_started"] += 1
-                st["leaves"].append({"topic_id": r["id"], "title": r["title"], "code": r["code"], "score": round(s, 4)})
+                st["leaves"].append({"topic_id": r["id"], "title": r["title"], "code": r["code"], "score": round(s, 4), "learned": learned})
 
             from .daily import UNIPHYS_MODULE_PRIORITY
             credits_map = _uniphys_credits()
@@ -3637,7 +3706,7 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
             weakest = [
                 {"topic_id": r["id"], "title": r["title"], "mastery_pct": round((r["score"] or 0) * 100, 1),
                  "module": module_titles.get(r["module_id"], "")}
-                for r in sorted([r for r in leaf_rows if (r["score"] or 0) > 0], key=lambda r: r["score"] or 0)[:5]
+                for r in sorted([r for r in leaf_rows if (r["score"] or 0) > 0 and not r["learned"]], key=lambda r: r["score"] or 0)[:5]
             ]
 
             today = date.today()
@@ -3645,7 +3714,7 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
             review_groups = {"overdue": [], "today": [], "this_week": []}
             for r in leaf_rows:
                 nr = r["next_review"]
-                if not nr:
+                if not nr or r["learned"]:
                     continue
                 try:
                     nr_date = date.fromisoformat((nr or "").split("T")[0])
@@ -3681,7 +3750,7 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
                     """
                     SELECT t.id AS topic_id, t.title, m.next_review, m.ease, m.interval_days
                     FROM mastery m JOIN topics t ON t.id = m.topic_id
-                    WHERE t.subject_id = ? AND m.next_review IS NOT NULL
+                    WHERE t.subject_id = ? AND m.next_review IS NOT NULL AND t.learned = 0
                     """,
                     (subject_id,),
                 ).fetchall()

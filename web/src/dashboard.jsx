@@ -1,5 +1,5 @@
 /* DASHBOARD — mastery hero, accuracy trend, coverage tree, recent attempts. */
-import { Icon, LineChart, MathText, masteryVar, useData } from "./lib.jsx";
+import { Icon, LineChart, MathText, masteryVar, useData, modCombo } from "./lib.jsx";
 import { getDashboard } from "./api.js";
 
 export function Dashboard({ dir, subjectId, navigate, openTopic, openPalette }) {
@@ -65,7 +65,7 @@ export function Dashboard({ dir, subjectId, navigate, openTopic, openPalette }) 
           <Icon name="learn" size={16} /> Open Learn
         </button>
         <button className="btn btn-lg btn-ghost" style={{ marginLeft: "auto" }} onClick={() => openPalette && openPalette()}>
-          <Icon name="search" size={15} /> Search <span className="kbd">⌘K</span>
+          <Icon name="search" size={15} /> Search <span className="kbd">{modCombo("K")}</span>
         </button>
       </div>
 

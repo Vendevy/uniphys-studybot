@@ -408,7 +408,7 @@ def pick_weakest_topics(subject_id: int, n: int) -> list[dict]:
                   AND a.sm2_grade <= {ERROR_BOOST_GRADE_MAX}
                 GROUP BY qt.topic_id
             ) ep ON ep.topic_id = t.id
-            WHERE t.subject_id = ? AND COALESCE(t.content, '') != ''
+            WHERE t.subject_id = ? AND COALESCE(t.content, '') != '' AND t.learned = 0
             ORDER BY (m.score - COALESCE(ep.error_boost, 0.0)) ASC,
                      COALESCE(m.last_reviewed, '0') ASC, t.id ASC
             """,
@@ -436,7 +436,7 @@ def pick_random_topics(subject_id: int, n: int) -> list[dict]:
                    COALESCE(m.score, 0.0) AS score, m.last_reviewed
             FROM topics t
             LEFT JOIN mastery m ON m.topic_id = t.id
-            WHERE t.subject_id = ? AND COALESCE(t.content, '') != ''
+            WHERE t.subject_id = ? AND COALESCE(t.content, '') != '' AND t.learned = 0
             """,
             (subject_id,),
         ).fetchall()

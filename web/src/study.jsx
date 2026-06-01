@@ -2,11 +2,24 @@
    start → poll build-status → question → submit-stream (SSE grading) → graded → next.
    Mock paper lives in studyflows.jsx (MockPaper). */
 import { useState, useEffect, useRef } from "react";
-import { Icon, MathText, Markdown, MathField, LineChart, useData } from "./lib.jsx";
-import { studyStart, buildStatusURL, getJSON, postSSE, studySkip, studyFlag, studyComplete, studyDiscard, getModelOptions, getPapers } from "./api.js";
+import { Icon, MathText, Markdown, MathField, LineChart, useData, modCombo, masteryVar } from "./lib.jsx";
+import { studyStart, studyResume, studyTopics, markLearned, buildStatusURL, getJSON, postSSE, studySkip, studyFlag, studyComplete, studyDiscard, getModelOptions, getPapers } from "./api.js";
 import { MockPaper } from "./studyflows.jsx";
 
 const DIFFS = [{ n: 3, t: "Standard" }, { n: 4, t: "Hard" }, { n: 5, t: "Very hard" }];
+
+// SQLite stores started_at as a UTC "YYYY-MM-DD HH:MM:SS" string; render it as a
+// short "x ago" so the resume list reads naturally.
+function relTime(ts) {
+  if (!ts) return "";
+  const d = new Date(String(ts).replace(" ", "T") + "Z");
+  if (isNaN(d.getTime())) return String(ts);
+  const s = (Date.now() - d.getTime()) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.floor(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h ago";
+  return Math.floor(s / 86400) + "d ago";
+}
 
 function QuestionFigure({ figure, dir }) {
   if (!figure) return null;
@@ -38,8 +51,55 @@ export function Study({ dir, subjectId, onConsolidate }) {
   const [grade, setGrade] = useState(null);
   const [err, setErr] = useState(null);
 
+  const [resumeSessions, setResumeSessions] = useState([]);
+
+  // Topic picker: choose specific topics for a session and/or mark already-known
+  // topics as "learned" so they're skipped by auto-selection and the roadmap.
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [topics, setTopics] = useState([]);
+  const [topicsLoading, setTopicsLoading] = useState(false);
+  const [selected, setSelected] = useState(() => new Set());
+  const [savingLearned, setSavingLearned] = useState(false);
+
   const { data: modelOpts } = useData(() => getModelOptions(), []);
   const providers = (modelOpts && modelOpts.ok ? modelOpts.providers : []) || [];
+
+  // Whenever we land on the start screen, refresh the list of unfinished daily
+  // sessions so a session you clicked away from (or saved & exited) is findable.
+  useEffect(() => {
+    if (stage !== "start" || !subjectId) return;
+    let alive = true;
+    studyResume(subjectId).then(r => {
+      if (alive) setResumeSessions(r && r.ok ? (r.sessions || []).filter(s => s.mode !== "mock_paper") : []);
+    }).catch(() => { if (alive) setResumeSessions([]); });
+    return () => { alive = false; };
+  }, [stage, subjectId]);
+
+  // Load the topic list when the picker is opened (and refresh after marking).
+  const fetchTopics = () => {
+    if (!subjectId) return;
+    setTopicsLoading(true);
+    studyTopics(subjectId)
+      .then(r => setTopics(r && r.ok ? (r.topics || []) : []))
+      .catch(() => setTopics([]))
+      .finally(() => setTopicsLoading(false));
+  };
+  useEffect(() => { if (pickerOpen) fetchTopics(); }, [pickerOpen, subjectId]); // eslint-disable-line
+  // A selection from one subject is meaningless for another — clear on switch.
+  useEffect(() => { setSelected(new Set()); }, [subjectId]);
+
+  const toggleSelect = (id) => setSelected(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const setLearnedFor = (ids, learned) => {
+    if (!ids.length) return;
+    setSavingLearned(true);
+    markLearned(subjectId, ids, learned)
+      .then(() => {
+        setTopics(ts => ts.map(t => ids.includes(t.id) ? { ...t, learned } : t));
+        setSelected(s => { const n = new Set(s); ids.forEach(id => n.delete(id)); return n; });
+      })
+      .catch(() => {})
+      .finally(() => setSavingLearned(false));
+  };
 
   // count-up timer while answering
   useEffect(() => {
@@ -83,9 +143,11 @@ export function Study({ dir, subjectId, onConsolidate }) {
   const startDaily = () => {
     setErr(null);
     const prov = providers[modelIdx];
+    const ids = [...selected];
     studyStart({
       subject_id: subjectId, n_new: count, difficulty: diff,
       use_past_paper_style: anchor,
+      topic_ids: ids.length ? ids : undefined,
       provider: prov ? prov.id : undefined, model: prov ? prov.model : undefined,
     }).then(r => {
       if (r.ok) { setBuildId(r.build_id); setBuildEvent({ done: 0, total: count, labels: [] }); setStage("building"); }
@@ -117,8 +179,30 @@ export function Study({ dir, subjectId, onConsolidate }) {
     if (pos + 1 >= questions.length) { studyComplete(sessionId).catch(() => {}); setStage("start"); setMode("daily"); }
     else { setPos(p => p + 1); setStage("question"); }
   };
-  const endSession = () => { if (sessionId) studyDiscard({ session_id: sessionId }).catch(() => {}); setStage("start"); setAnswer(""); setGrade(null); setStreamText(""); };
+  // Leave the session unfinished so it stays resumable — the start screen lists
+  // it under "Pick up where you left off". (Use the × on that card to discard.)
+  const exitSession = () => { setStage("start"); setAnswer(""); setFinalAns(""); setGrade(null); setStreamText(""); setSeconds(0); };
   const skip = () => { if (q) studySkip({ session_id: sessionId, position: q.position }).catch(() => {}); nextQuestion(); };
+
+  // Reopen a past session and jump to its first unanswered question.
+  const resumeSession = (sid) => {
+    setErr(null);
+    studyResume(subjectId, sid).then(r => {
+      if (!r || !r.ok || !r.questions || !r.questions.length) { setErr("Couldn’t reopen that session."); return; }
+      const attempted = {};
+      (r.attempts || []).forEach(a => { attempted[a.position] = true; });
+      const firstOpen = r.questions.findIndex(qq => !attempted[qq.position]);
+      setSessionId(r.session_id);
+      setQuestions(r.questions);
+      setPos(firstOpen === -1 ? r.questions.length - 1 : firstOpen);
+      setAnswer(""); setFinalAns(""); setGrade(null); setStreamText(""); setSeconds(0);
+      setStage("question");
+    }).catch(e => setErr(String(e)));
+  };
+  const discardResume = (sid) => {
+    studyDiscard({ session_id: sid }).catch(() => {});
+    setResumeSessions(list => list.filter(s => s.session_id !== sid));
+  };
   const flag = () => { if (q) studyFlag({ question_id: q.question_id }).catch(() => {}); };
 
   const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
@@ -126,6 +210,26 @@ export function Study({ dir, subjectId, onConsolidate }) {
   /* ---------- START ---------- */
   if (stage === "start") return (
     <div className="page page-enter"><div className="study-wrap study-start">
+      {resumeSessions.length > 0 && (
+        <div>
+          <p className="section-label" style={{ marginBottom: 14 }}>Pick up where you left off</p>
+          <div className="resume-list">
+            {resumeSessions.map(s => (
+              <div className="resume-card" key={s.session_id}>
+                <button className="rc-main" onClick={() => resumeSession(s.session_id)}>
+                  <div className="rc-title display">Daily session</div>
+                  <div className="rc-meta mono">{s.done}/{s.total} answered · started {relTime(s.started_at)}</div>
+                  <div className="rc-bar"><div className="rc-fill" style={{ width: (s.total ? (s.done / s.total * 100) : 0) + "%" }} /></div>
+                </button>
+                <div className="rc-actions">
+                  <button className="btn btn-primary btn-sm" onClick={() => resumeSession(s.session_id)}><Icon name="arrow" size={14} /> Resume</button>
+                  <button className="rc-discard" title="Discard this session" onClick={() => discardResume(s.session_id)}>×</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <div>
         <p className="section-label" style={{ marginBottom: 14 }}>New session</p>
         {err && <div className="panel" style={{ padding: 14, marginBottom: 14, color: "var(--bad)" }}>{err}</div>}
@@ -174,13 +278,53 @@ export function Study({ dir, subjectId, onConsolidate }) {
               </button>
             </div>
           </div>
+
+          <div className="topic-picker">
+            <button className="tp-toggle" onClick={() => setPickerOpen(o => !o)}>
+              <Icon name="arrow" size={13} style={{ transform: pickerOpen ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
+              <span>Choose specific topics</span>
+              {selected.size > 0 && <span className="tp-count">{selected.size}</span>}
+              <span className="tp-hint mono">optional · default is weakest-first · mark topics you already know to skip them</span>
+            </button>
+            {pickerOpen && (
+              <div className="tp-body">
+                {topicsLoading && <div className="rd-empty mono">Loading topics…</div>}
+                {!topicsLoading && topics.length === 0 && <div className="rd-empty mono">No topics with content yet.</div>}
+                {!topicsLoading && topics.length > 0 && (<>
+                  <div className="tp-list">
+                    {topics.map(t => (
+                      <div className={"tp-row" + (t.learned ? " learned" : "") + (selected.has(t.id) ? " sel" : "")} key={t.id}>
+                        <input type="checkbox" className="tp-check" checked={selected.has(t.id)} disabled={t.learned}
+                          onChange={() => toggleSelect(t.id)} title={t.learned ? "Learned topics are skipped" : "Include in this session"} />
+                        <span className="tp-dot" style={{ background: masteryVar(t.learned ? 1 : t.score) }} />
+                        <span className="tp-code mono">{t.code}</span>
+                        <span className="tp-title">{t.title}</span>
+                        <button className={"tp-learned-pill" + (t.learned ? " on" : "")} disabled={savingLearned}
+                          onClick={() => setLearnedFor([t.id], !t.learned)}
+                          title={t.learned ? "Marked as already learned — click to undo" : "Mark as already learned (skip in study & roadmap)"}>
+                          {t.learned ? <><Icon name="check" size={12} /> Learned</> : "Mark learned"}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="tp-foot">
+                    <span className="mono">{selected.size} selected for this session</span>
+                    <button className="mini-btn" disabled={!selected.size || savingLearned} onClick={() => setLearnedFor([...selected], true)}>Mark selected as learned</button>
+                    {selected.size > 0 && <button className="mini-btn" onClick={() => setSelected(new Set())}>Clear</button>}
+                  </div>
+                </>)}
+              </div>
+            )}
+          </div>
         </>)}
         <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 4 }}>
           {mode === "daily"
             ? <button className="btn btn-primary btn-lg" onClick={startDaily}><Icon name="arrow" size={16} /> Build session</button>
             : <button className="btn btn-primary btn-lg" onClick={() => setStage("mock")}><Icon name="arrow" size={16} /> Start paper</button>}
           <span className="mono" style={{ fontSize: 11.5, color: "var(--ink-3)" }}>
-            {mode === "daily" ? `${count} generated on weakest topics` : "Full past paper · count-up timer"}
+            {mode === "daily"
+              ? (selected.size ? `${Math.min(count, selected.size)} on ${selected.size} selected topic${selected.size === 1 ? "" : "s"}` : `${count} generated on weakest topics`)
+              : "Full past paper · count-up timer"}
           </span>
         </div>
       </div>
@@ -239,10 +383,11 @@ export function Study({ dir, subjectId, onConsolidate }) {
         </div>
         <div className="answer-actions">
           <button className="btn btn-primary" onClick={submit} disabled={!answer.trim()} style={{ opacity: answer.trim() ? 1 : .5 }}>
-            <Icon name="check" size={15} /> Submit <span className="kbd" style={{ borderColor: "var(--accent-ink)", color: "var(--accent-ink)", opacity: .8 }}>⌘↵</span>
+            <Icon name="check" size={15} /> Submit <span className="kbd" style={{ borderColor: "var(--accent-ink)", color: "var(--accent-ink)", opacity: .8 }}>{modCombo("↵")}</span>
           </button>
           <button className="btn" onClick={skip}><Icon name="skip" size={14} /> Skip</button>
           <button className="btn btn-ghost" onClick={flag}><Icon name="flag" size={14} /> Flag</button>
+          <button className="btn btn-ghost" onClick={exitSession} style={{ marginLeft: "auto" }} title="Leave — you can resume this session later"><Icon name="arrow" size={14} style={{ transform: "rotate(180deg)" }} /> Save &amp; exit</button>
         </div>
       </div>
     </div></div>
@@ -282,7 +427,7 @@ export function Study({ dir, subjectId, onConsolidate }) {
           <button className="btn btn-lg" onClick={() => onConsolidate && onConsolidate([{ session_id: sessionId, position: q.position, topic: q.paper_label || "Generated question", marks: `${marks}/${total}`, question: q.text, markscheme: q.markscheme, feedback: grade ? grade.feedback : "" }])}>
             <Icon name="book" size={15} /> Review &amp; consolidate
           </button>
-          <button className="btn btn-lg btn-ghost" onClick={endSession}>End session</button>
+          <button className="btn btn-lg btn-ghost" onClick={exitSession}>Save &amp; exit</button>
         </div>
       )}
     </div></div>

@@ -113,7 +113,7 @@ export function Roadmap({ subjectId, navigate, openTopic, launchPractice }) {
                 <div className="stepper">
                   <button onClick={() => setHours(h => Math.max(2, h - 1))}>−</button>
                   <span className="val tnum">{hours}</span>
-                  <button onClick={() => setHours(h => Math.min(40, h + 1))}>+</button>
+                  <button onClick={() => setHours(h => Math.min(70, h + 1))}>+</button>
                 </div>
               </div>
               <div className="field">

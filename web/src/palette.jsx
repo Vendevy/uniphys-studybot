@@ -10,6 +10,7 @@ const PAGES = [
   { label: "Formulas", tab: "formulas", kw: "equations sheet" },
   { label: "Notebook", tab: "notebook", kw: "notes consolidation" },
   { label: "Roadmap", tab: "roadmap", kw: "plan review schedule" },
+  { label: "Work", tab: "work", kw: "timer pomodoro focus stopwatch study time break tips habits" },
   { label: "Settings", tab: "settings", kw: "config options preferences" },
 ];
 const CAT_ICON = { Pages: "arrow", Topics: "learn", Lessons: "learn", Formulas: "spark", Notes: "book", Questions: "study", PDFs: "book" };

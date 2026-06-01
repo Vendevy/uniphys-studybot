@@ -3,7 +3,34 @@
    KaTeX and Chart.js are loaded from CDN in index.html and used as globals. */
 import { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 
+/* ---- Keyboard shortcut labels ----
+   The primary command modifier is ⌘ on macOS and Ctrl everywhere else. Detect
+   once and expose a combo helper so on-screen hints match the user's keyboard
+   (the handlers already accept both metaKey and ctrlKey). */
+const _plat = typeof navigator !== "undefined"
+  ? ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || "")
+  : "";
+export const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(_plat);
+export const MOD_KEY = IS_MAC ? "⌘" : "Ctrl";
+export function modCombo(key) { return IS_MAC ? MOD_KEY + key : MOD_KEY + "+" + key; }
+
 /* ---- KaTeX ---- */
+// MathLive emits its own semantic macros for a few symbols (the differential
+// operator, Euler's e, the imaginary unit). KaTeX doesn't define them, so it
+// would print the command name in red. Map them to plain LaTeX so they render —
+// and so the stored answer string the grader sees is standard LaTeX too. A word
+// boundary keeps "\differentialD" from also matching "\differentialDoubled" etc.
+const MATHLIVE_MACROS = [
+  [/\\differentialD\b/g, "d"],
+  [/\\exponentialE\b/g, "e"],
+  [/\\imaginaryI\b/g, "i"],
+  [/\\imaginaryJ\b/g, "j"],
+];
+export function stripMathliveMacros(s) {
+  let v = s || "";
+  for (const [re, rep] of MATHLIVE_MACROS) v = v.replace(re, rep);
+  return v;
+}
 // Some providers double-escape LaTeX commands inside JSON, so a parsed lesson can
 // carry "\\substack" / "\\frac" (two backslashes) where KaTeX needs one — it then
 // reads `\\` as a row break and renders the command name as literal text. Collapse
@@ -11,8 +38,8 @@ import { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 // leave lone `\` and genuine `\\` row breaks (three+ slashes, or `\\` before space/&)
 // untouched.
 export function normalizeTex(tex) {
-  return (tex || "").replace(/(\\+)([a-zA-Z])/g, (m, slashes, ch) =>
-    slashes.length === 2 ? "\\" + ch : m);
+  return stripMathliveMacros((tex || "").replace(/(\\+)([a-zA-Z])/g, (m, slashes, ch) =>
+    slashes.length === 2 ? "\\" + ch : m));
 }
 export function texToHtml(tex, display) {
   try {
@@ -77,33 +104,39 @@ export function Markdown({ children }) {
   return <>{out}</>;
 }
 
-/* ---- Math input: MathLive visual equation editor ----
-   A <math-field> (MathLive, loaded from CDN in index.html). The student types
-   naturally — "/" makes a fraction, "sqrt" a root, "^"/"_" powers/subscripts,
-   "\name" for Greek/symbols. Enter starts a new line and Tab drops an "&" so the
-   = signs line up; the "Aa text" button switches to prose typing. The component
-   keeps the same {value, onChange} contract as the old symbol toolbar: `value`
-   is the answer string with $…$/$$…$$ delimiters (what the grader + KaTeX preview
-   consume), while the field itself holds the raw LaTeX (an aligned block). */
+/* ---- Math input: a natural rich-text editor with an on-demand math composer ----
+   The working area is a contenteditable surface: type prose, press Enter for a
+   real new line — it behaves like any other text box. When an equation is needed
+   the "Σ math" button opens the MathLive composer (build it visually: "/" makes
+   a fraction, "sqrt" a root, "^"/"_" powers/subscripts, "\name" for symbols, Enter
+   a new aligned row, Tab an "&" so the = signs line up) and Insert drops the
+   *formatted* equation straight into the working at the caret. The stored {value}
+   stays plain text with inline $…$/$$…$$ math (what the grader and KaTeX consume);
+   the editor just renders those tokens as read-only formatted chips, so the
+   {value, onChange} contract is unchanged. */
 const BS = String.fromCharCode(92);            // a single backslash
 const ENV_OPEN = BS + "begin{aligned}";
 const ENV_CLOSE = BS + "end{aligned}";
 
-// Raw MathLive LaTeX (an aligned block) -> stored answer string. Each row gets an
-// alignment "&" before its first "=" so the = signs line up even without Tab; a
-// lone expression stays inline $…$; multi-row becomes a $$\begin{aligned}…$$ block
-// (KaTeX renders it). Returns "" when effectively empty.
+// Raw MathLive LaTeX -> stored answer string. MathLive may wrap multi-line input
+// in an aligned/align environment OR in \displaylines{…}; we unwrap whichever it
+// used down to the bare rows (separated by "\\"), then rebuild ONE clean block:
+// a lone expression stays inline $…$, multi-row becomes a $$\begin{aligned}…$$
+// block with an "&" before each first "=" so the = signs line up (KaTeX renders
+// it). Returns "" when effectively empty.
 function rawToStored(raw) {
   let v = (raw || "").trim();
   if (!v) return "";
   v = v.split(BS + "placeholder{}").join("");
-  let body = v;
-  if (v.indexOf(ENV_OPEN) === 0 && v.endsWith(ENV_CLOSE))
-    body = v.slice(ENV_OPEN.length, v.length - ENV_CLOSE.length);
+  v = stripMathliveMacros(v);   // MathLive macros -> plain LaTeX for storage + grading
+  // Strip any environment wrappers, then unwrap a \displaylines{…} container.
+  let body = v.replace(/\\(?:begin|end)\{(?:aligned|align\*?|gather\*?|split|cases|darray|matrix)\}(?:\{[^}]*\})?/g, "");
+  const dl = body.match(/\\displaylines\s*\{([\s\S]*)\}\s*$/);
+  if (dl) body = dl[1];
   const rows = body.split(BS + BS).map(s => s.trim()).filter(s => s.length > 0);
   if (rows.length === 0) return "";
   if (rows.length === 1) {
-    const r = rows[0].split("&").join("").trim();
+    const r = rows[0].split("&").join("").trim();   // drop alignment marker for inline
     return r ? "$" + r + "$" : "";
   }
   const aligned = rows.map(row => {
@@ -114,93 +147,195 @@ function rawToStored(raw) {
   return "$$" + ENV_OPEN + aligned.join(" " + BS + BS + " ") + ENV_CLOSE + "$$";
 }
 
-// Stored answer string -> raw LaTeX to load into the field, always wrapped in an
-// aligned block so the field stays multiline / alignable.
-function storedToRaw(stored) {
-  let v = (stored || "").trim();
-  if (!v) return ENV_OPEN + ENV_CLOSE;
-  if (v.startsWith("$$") && v.endsWith("$$")) v = v.slice(2, -2).trim();
-  else if (v.startsWith("$") && v.endsWith("$")) v = v.slice(1, -1).trim();
-  return v.indexOf(ENV_OPEN) === 0 ? v : ENV_OPEN + v + ENV_CLOSE;
+// A read-only, formatted KaTeX "chip" standing in for a $…$ / $$…$$ token.
+function mathChip(latex, display) {
+  const chip = document.createElement("span");
+  chip.className = "mf-chip" + (display ? " block" : "");
+  chip.contentEditable = "false";
+  chip.dataset.latex = latex;
+  if (display) chip.dataset.display = "1";
+  chip.innerHTML = texToHtml(latex, display);
+  return chip;
+}
+
+// contenteditable DOM -> stored string (prose with inline $…$/$$…$$ math).
+function serializeEditor(root) {
+  let out = "";
+  const walk = (nodes) => {
+    nodes.forEach((node) => {
+      if (node.nodeType === 3) out += node.nodeValue;                      // text
+      else if (node.nodeName === "BR") out += "\n";                        // line break
+      else if (node.nodeType === 1 && node.classList.contains("mf-chip")) {
+        const d = node.dataset.display ? "$$" : "$";
+        out += d + (node.dataset.latex || "") + d;
+      } else if (node.nodeType === 1) {                                    // stray wrapper
+        if (/^(DIV|P)$/.test(node.nodeName) && out && !out.endsWith("\n")) out += "\n";
+        walk(Array.from(node.childNodes));
+      }
+    });
+  };
+  walk(Array.from(root.childNodes));
+  return out;
+}
+
+// stored string -> rebuild the editor DOM (text, <br> newlines, formatted chips).
+function buildEditor(root, value) {
+  root.textContent = "";
+  const text = value || "";
+  const pushText = (s) => {
+    s.split("\n").forEach((ln, k) => {
+      if (k) root.appendChild(document.createElement("br"));
+      if (ln) root.appendChild(document.createTextNode(ln));
+    });
+  };
+  const re = /\$\$([^$]+)\$\$|\$([^$]+)\$/g;
+  let i = 0, m;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > i) pushText(text.slice(i, m.index));
+    root.appendChild(mathChip(m[1] || m[2], !!m[1]));
+    i = m.index + m[0].length;
+  }
+  if (i < text.length) pushText(text.slice(i));
 }
 
 export function MathField({ value, onChange, placeholder, className = "answer-box" }) {
-  const ref = useRef(null);
-  const emitted = useRef(value || "");      // last value we emitted, to skip echo re-seeds
-  const onChangeRef = useRef(onChange);
-  const [textMode, setTextMode] = useState(false);
+  const edRef = useRef(null);
+  const mfRef = useRef(null);
+  const savedRange = useRef(null);                 // caret in the editor, for inserts
+  const lastEmitted = useRef(value || "");
+  const didInit = useRef(false);
+  const [composing, setComposing] = useState(false);
+  const [empty, setEmpty] = useState(!(value || "").trim());
 
-  useEffect(() => { onChangeRef.current = onChange; });
+  // Serialize the editor and push the value up. Skip the round-trip rebuild by
+  // recording what we emitted so the reseed effect leaves the caret alone.
+  const emit = () => {
+    const root = edRef.current; if (!root) return;
+    const v = serializeEditor(root);
+    lastEmitted.current = v;
+    setEmpty(!v.trim());
+    onChange(v);
+  };
 
-  // one-time wiring once the <math-field> is in the DOM
-  useEffect(() => {
-    const mf = ref.current;
-    if (!mf) return;
-    mf.setAttribute("class", "ml-field " + (className || ""));
-    if (placeholder) mf.setAttribute("placeholder", placeholder);
-    mf.value = storedToRaw(value);
-    emitted.current = value || "";
-
-    const onInput = () => {
-      const stored = rawToStored(mf.value);
-      emitted.current = stored;
-      onChangeRef.current(stored);
-      setTextMode(mf.mode === "text");
-    };
-    const onKey = (e) => {
-      // Tab drops an alignment "&" column (= signs line up) instead of leaving
-      // the field. Shift+Tab keeps the default focus-out as an escape hatch.
-      if (e.key === "Tab" && !e.shiftKey && mf.mode !== "text") {
-        e.preventDefault(); e.stopPropagation();
-        mf.executeCommand(["insert", "&"]);
-      }
-    };
-    const onSel = () => setTextMode(mf.mode === "text");
-    mf.addEventListener("input", onInput);
-    mf.addEventListener("keydown", onKey, true);
-    mf.addEventListener("selection-change", onSel);
-    return () => {
-      mf.removeEventListener("input", onInput);
-      mf.removeEventListener("keydown", onKey, true);
-      mf.removeEventListener("selection-change", onSel);
-    };
-  }, []);
-
-  // external value changes (e.g. reset to "" on next question) re-seed the field
-  useEffect(() => {
-    const mf = ref.current;
-    if (!mf) return;
-    if ((value || "") !== (emitted.current || "")) {
-      mf.value = storedToRaw(value);
-      emitted.current = value || "";
-      setTextMode(mf.mode === "text");
-    }
+  // Build on mount, then reseed only when the value changes from the outside
+  // (e.g. the next question resets it to "") — never from our own edits, so the
+  // caret survives typing.
+  useLayoutEffect(() => {
+    const root = edRef.current; if (!root) return;
+    if (didInit.current && (value || "") === (lastEmitted.current || "")) return;
+    buildEditor(root, value);
+    lastEmitted.current = value || "";
+    setEmpty(!(value || "").trim());
+    didInit.current = true;
   }, [value]);
 
-  const toggleText = () => {
-    const mf = ref.current; if (!mf) return;
-    const toText = mf.mode !== "text";
-    mf.executeCommand(["switchMode", toText ? "text" : "math"]);
-    mf.focus();
-    setTextMode(toText);
+  const saveRange = () => {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount && edRef.current && edRef.current.contains(sel.anchorNode))
+      savedRange.current = sel.getRangeAt(0).cloneRange();
   };
+
+  const onKeyDown = (e) => {
+    if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) {
+      // A real newline, like any text box. (⌘/Ctrl+↵ bubbles up to submit.)
+      e.preventDefault();
+      document.execCommand("insertLineBreak");
+      emit();
+    }
+  };
+
+  const openComposer = () => { saveRange(); setComposing(true); };
+
+  // Drop the composed equation into the working as a formatted chip at the caret.
+  const insertMath = () => {
+    const mf = mfRef.current;
+    const snippet = mf ? rawToStored(mf.value) : "";
+    setComposing(false);
+    const root = edRef.current;
+    if (!snippet || !root) return;
+    const display = snippet.startsWith("$$");
+    const latex = display ? snippet.slice(2, -2) : snippet.slice(1, -1);
+    const chip = mathChip(latex, display);
+    const space = document.createTextNode(" ");
+    root.focus();
+    const sel = window.getSelection();
+    let range = savedRange.current;
+    if (!range || !root.contains(range.startContainer)) {
+      range = document.createRange();
+      range.selectNodeContents(root);
+      range.collapse(false);
+    }
+    range.deleteContents();
+    range.insertNode(chip);
+    chip.parentNode.insertBefore(space, chip.nextSibling);
+    const after = document.createRange();
+    after.setStartAfter(space); after.collapse(true);
+    sel.removeAllRanges(); sel.addRange(after);
+    savedRange.current = after.cloneRange();
+    emit();
+  };
+
   const toggleKbd = () => {
     const vk = window.mathVirtualKeyboard; if (!vk) return;
     if (vk.visible) vk.hide(); else vk.show();
   };
 
+  // Configure the composer's <math-field> each time it opens. Start blank and let
+  // MathLive handle plain Enter natively (it makes a new line) — rawToStored
+  // normalizes whatever container it uses into a clean aligned block. We only
+  // intercept ⌘↵ (drop the equation in) and Tab (an "&" so the = signs line up).
+  useEffect(() => {
+    if (!composing) return;
+    const mf = mfRef.current; if (!mf) return;
+    mf.setAttribute("class", "ml-field");
+    mf.value = "";
+    mf.focus();
+    const onKey = (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault(); e.stopPropagation(); insertMath();
+      } else if (e.key === "Tab" && !e.shiftKey && mf.mode !== "text") {
+        e.preventDefault(); e.stopPropagation(); mf.executeCommand(["insert", "&"]);
+      }
+    };
+    mf.addEventListener("keydown", onKey, true);
+    return () => mf.removeEventListener("keydown", onKey, true);
+  }, [composing]);
+
   return (
     <div className="math-field">
       <div className="math-bar-head">
         <span className="math-bar-hint mono">
-          type naturally · <b>Enter</b> new line · <b>Tab</b> line up at = · <b>/</b> fraction · sqrt · ^ power
+          Write naturally · <b>Enter</b> for a new line · drop in a formatted equation with the <b>Σ</b> button
         </span>
-        <button type="button" className="math-dollar" onClick={toggleText}
-          title="Switch between math entry and plain-text typing">{textMode ? "Σ math" : "Aa text"}</button>
-        <button type="button" className="math-dollar" onClick={toggleKbd}
-          title="Show/hide the on-screen math keyboard">⌨ keyboard</button>
+        <button type="button" className={"math-dollar" + (composing ? " on" : "")}
+          onClick={composing ? () => setComposing(false) : openComposer}
+          title="Compose a formatted equation and drop it into your working">Σ math</button>
       </div>
-      <math-field ref={ref}></math-field>
+
+      <div ref={edRef} className={"mf-rich " + (className || "")} contentEditable
+        suppressContentEditableWarning role="textbox" aria-multiline="true"
+        data-placeholder={placeholder || ""} data-empty={empty ? "1" : ""}
+        onInput={emit} onKeyDown={onKeyDown}
+        onKeyUp={saveRange} onMouseUp={saveRange} onBlur={saveRange} />
+
+      {composing && (
+        <div className="mf-composer">
+          <div className="mf-composer-bar">
+            <span className="math-bar-hint mono">
+              <b>Enter</b> new row · <b>Tab</b> lines up at = · <b>/</b> fraction · sqrt · ^ power · <b>{modCombo("↵")}</b> drops it in
+            </span>
+            <button type="button" className="math-dollar" onClick={toggleKbd}
+              title="Show/hide the on-screen math keyboard">⌨ keyboard</button>
+          </div>
+          <math-field ref={mfRef}></math-field>
+          <div className="mf-composer-actions">
+            <button type="button" className="btn btn-primary btn-sm" onClick={insertMath}>
+              Insert equation <span className="kbd" style={{ borderColor: "var(--accent-ink)", color: "var(--accent-ink)", opacity: .8 }}>{modCombo("↵")}</span>
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => setComposing(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

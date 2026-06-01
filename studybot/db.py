@@ -178,6 +178,14 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+-- Focus-time log for the Work-tab study timer: one row per local calendar day,
+-- seconds accumulated. Written by the SPA's global timer (POST /api/worklog).
+CREATE TABLE IF NOT EXISTS study_time (
+    day TEXT PRIMARY KEY,                   -- 'YYYY-MM-DD' (local)
+    seconds INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Active-practice items: derivation walkthroughs, misconception cards, sanity checks.
 -- One row = one practiseable artefact, generated-and-cached like lessons.
 CREATE TABLE IF NOT EXISTS practice_items (

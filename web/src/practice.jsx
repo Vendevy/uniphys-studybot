@@ -1,7 +1,7 @@
 /* ACTIVE PRACTICE — Derivation Trainer + Drill (sanity / misconception),
    wired to /api/derive/* and /api/drill/*. */
 import { useState, useEffect, useRef } from "react";
-import { Icon, Tex, MathText, Markdown, MathField } from "./lib.jsx";
+import { Icon, Tex, MathText, Markdown, MathField, modCombo } from "./lib.jsx";
 import { deriveStart, deriveGradeStep, deriveHint, deriveFinish, drillStart, drillGrade, drillFinish } from "./api.js";
 
 function PracticeShell({ kindLabel, title, titleLatex, progress, onClose, children }) {
@@ -143,7 +143,7 @@ function DerivationTrainer({ formulaId, onClose }) {
             )}
             <div className="deriv-actions">
               <button className="btn btn-primary" onClick={check} disabled={!input.trim() || busy} style={{ opacity: input.trim() && !busy ? 1 : .5 }}>
-                <Icon name="check" size={14} /> Check <span className="kbd" style={{ borderColor: "var(--accent-ink)", color: "var(--accent-ink)", opacity: .8 }}>⌘↵</span>
+                <Icon name="check" size={14} /> Check <span className="kbd" style={{ borderColor: "var(--accent-ink)", color: "var(--accent-ink)", opacity: .8 }}>{modCombo("↵")}</span>
               </button>
               <button className="btn" onClick={nextHint} disabled={hintLevel >= 3}>
                 <Icon name="spark" size={13} /> {hintLevel === 0 ? "Hint" : hintLevel < 3 ? "More" : "Revealed"}

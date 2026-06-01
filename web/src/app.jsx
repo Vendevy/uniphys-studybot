@@ -2,7 +2,7 @@
    Ported from the prototype app.jsx; routing is now URL-backed (router.js)
    and the active subject is resolved from the real backend. */
 import { useState, useEffect } from "react";
-import { Icon } from "./lib.jsx";
+import { Icon, modCombo } from "./lib.jsx";
 import { useRouter } from "./router.js";
 import { getSubjects } from "./api.js";
 
@@ -12,10 +12,12 @@ import { Learn } from "./learn.jsx";
 import { Formulas } from "./formulas.jsx";
 import { Notebook } from "./notebook.jsx";
 import { Roadmap } from "./roadmap.jsx";
+import { Work } from "./work.jsx";
 import { Settings } from "./settings.jsx";
 import { PracticeOverlay } from "./practice.jsx";
 import { Consolidate } from "./studyflows.jsx";
 import { CommandPalette } from "./palette.jsx";
+import { TimerProvider, TimerChrome } from "./timer.jsx";
 
 const NAV = [
   { id: "dashboard", label: "Dashboard", icon: "dashboard" },
@@ -24,6 +26,7 @@ const NAV = [
   { id: "formulas", label: "Formulas", icon: "spark" },
   { id: "notebook", label: "Notebook", icon: "book" },
   { id: "roadmap", label: "Roadmap", icon: "roadmap" },
+  { id: "work", label: "Work", icon: "timer" },
 ];
 const DIRS = [
   { id: "journal", label: "Journal" },
@@ -68,6 +71,7 @@ export function App() {
   const screenProps = { dir, subjectId, navigate, launchPractice, openTopic, openPalette: () => setPaletteOpen(true) };
 
   return (
+    <TimerProvider>
     <div className="app-root" data-dir={dir} data-tab={tab}>
       <header className="topbar">
         <div className="topbar-inner">
@@ -95,8 +99,8 @@ export function App() {
             ))}
           </nav>
           <div className="topbar-right">
-            <button className="search-btn" onClick={() => setPaletteOpen(true)} title="Search (⌘K)">
-              <Icon name="search" size={14} /><span className="kbd">⌘K</span>
+            <button className="search-btn" onClick={() => setPaletteOpen(true)} title={"Search (" + modCombo("K") + ")"}>
+              <Icon name="search" size={14} /><span className="kbd">{modCombo("K")}</span>
             </button>
             <div className="dir-switch">
               {DIRS.map(d => (
@@ -119,11 +123,14 @@ export function App() {
       {tab === "formulas" && <Formulas {...screenProps} />}
       {tab === "notebook" && <Notebook {...screenProps} />}
       {tab === "roadmap" && <Roadmap {...screenProps} />}
+      {tab === "work" && <Work {...screenProps} />}
       {tab === "settings" && <Settings {...screenProps} />}
 
       <PracticeOverlay practice={practice} onClose={() => setPractice(null)} />
       {consolidate && <Consolidate items={consolidate} onClose={() => setConsolidate(null)} />}
       {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} go={navigate} openTopic={openTopic} launchPractice={launchPractice} subjectId={subjectId} />}
+      <TimerChrome tab={tab} navigate={navigate} />
     </div>
+    </TimerProvider>
   );
 }
