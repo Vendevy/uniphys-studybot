@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en" data-dir="journal">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PhysicsBot — UoL Year 1</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV" crossorigin="anonymous" />
+
+  <link rel="stylesheet" href="/static/theme.css" />
+  <link rel="stylesheet" href="/static/app.css" />
+
+  <style>
+    /* MathLive answer editor — themed to the app palette. The box (border, bg,
+       padding, min-height) comes from the .answer-box / .deriv-input class still
+       passed through; .ml-field adds the MathLive-specific bits. */
+    math-field.ml-field {
+      display: block; width: 100%; box-sizing: border-box;
+      font-size: 17px; line-height: 1.5;
+      --caret-color: var(--accent);
+      --selection-background-color: color-mix(in srgb, var(--accent) 28%, transparent);
+      --contains-highlight-background-color: transparent;
+      --smart-fence-color: var(--ink-4);
+      --placeholder-color: var(--ink-4);
+      --text-font-family: var(--font-ui);
+    }
+    math-field.ml-field:focus-within { border-color: var(--accent); }
+    math-field.ml-field::part(menu-toggle) { display: none; }
+    math-field.ml-field::part(virtual-keyboard-toggle) { color: var(--ink-3); }
+  </style>
+
+  <script>
+    // Set the visual direction before first paint to avoid a theme flash.
+    try { document.documentElement.setAttribute("data-dir", localStorage.getItem("pb-dir") || "journal"); } catch (e) {}
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js" integrity="sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mathlive@0.109.2"></script>
+  <script>
+    // MathLive: point at its CDN fonts and silence keypress sounds. Runs before
+    // app.js so <math-field> is defined and configured when React mounts it.
+    if (window.MathfieldElement) {
+      MathfieldElement.fontsDirectory = "https://cdn.jsdelivr.net/npm/mathlive@0.109.2/fonts";
+      MathfieldElement.soundsDirectory = null;
+    }
+  </script>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

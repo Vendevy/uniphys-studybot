@@ -29,6 +29,22 @@ from . import notebook_html
 _BUILDS: dict[str, dict] = {}
 _BUILDS_LOCK = threading.Lock()
 
+# Module credits live in the topic-tree JSON (not the DB). Cache {code: credits}
+# so the roadmap planner can derive study hours as credits × 10 × intensity.
+_CREDITS_CACHE: dict[str, float] | None = None
+
+
+def _uniphys_credits() -> dict[str, float]:
+    global _CREDITS_CACHE
+    if _CREDITS_CACHE is None:
+        try:
+            with open(config.UNIPHYS_TREE) as f:
+                tree = json.load(f)
+            _CREDITS_CACHE = {m["code"]: m.get("credits") for m in tree.get("modules", [])}
+        except Exception:
+            _CREDITS_CACHE = {}
+    return _CREDITS_CACHE
+
 
 def _parse_time_spent(v) -> int | None:
     if v is None:
@@ -1409,6 +1425,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            # API responses must never be cached — a stale grounding/lesson response
+            # otherwise sticks in the browser across refreshes.
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(json.dumps(data).encode())
         except (BrokenPipeError, ConnectionResetError):
@@ -1418,57 +1437,48 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             # don't crash the handler thread trying to write to a dead socket.
             return
 
+    def _serve_spa(self):
+        """Serve the single-page-app shell (static/index.html) for any
+        front-end route, so client-side routing and deep-link refresh work."""
+        index = config.ROOT / "static" / "index.html"
+        if not index.exists():
+            self.send_error(503, "SPA bundle missing. Run: npm install && npm run build")
+            return
+        try:
+            content = index.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
 
-        if path in ("/", "/index.html"):
-            subject_id = qs.get("subject", [None])[0]
-            if subject_id:
-                try:
-                    subject_id = int(subject_id)
-                except ValueError:
-                    subject_id = None
-            html = _build_html(subject_id)
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(html.encode())
-        elif path == "/study":
-            html = STUDY_HTML.replace("{{DAILY_NEW}}", str(config.DAILY_NEW)).replace("{{DAILY_RECALL}}", str(config.DAILY_RECALL))
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(html.encode())
-        elif path == "/notebook":
-            self._handle_notebook(qs)
-        elif path == "/learn":
-            self._handle_learn(qs)
-        elif path == "/formulas":
-            self._handle_formulas(qs)
+        if path == "/api/dashboard":
+            self._handle_dashboard_api(qs)
+        elif path == "/api/notebook":
+            self._handle_notebook_api(qs)
+        elif path == "/api/roadmap":
+            self._handle_roadmap_api(qs)
+        elif path == "/api/review":
+            self._handle_review_api(qs)
         elif path == "/api/formulas":
             self._handle_formulas_api(qs)
-        elif path == "/derive":
-            self._handle_derive_page(qs)
         elif path == "/api/derive/start":
             self._handle_derive_start(qs)
-        elif path == "/drill":
-            self._handle_drill_page(qs)
         elif path == "/api/drill/start":
             self._handle_drill_start(qs)
-        elif path == "/roadmap":
-            self._handle_roadmap(qs)
         elif path == "/api/search":
             self._handle_search(qs)
-        elif path == "/review":
-            self._handle_review(qs)
-        elif path == "/settings":
-            self._handle_settings_page()
         elif path == "/api/settings":
             self._handle_settings_get()
-        elif path == "/export":
-            self._handle_export_page(qs)
+        elif path == "/api/worklog":
+            self._handle_worklog_get()
         elif path == "/export/db":
             self._handle_export_db()
         elif path == "/export/notes":
@@ -1517,13 +1527,22 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self._handle_lesson_get(topic_id)
             else:
                 self.send_error(404)
+        elif path.startswith("/api/learn/grounding/"):
+            topic_id = path[len("/api/learn/grounding/"):]
+            self._handle_grounding_status(topic_id)
         elif path.startswith("/api/learn/topic-detail/"):
             topic_id = path[len("/api/learn/topic-detail/"):]
             self._handle_topic_detail(topic_id)
         elif path == "/paper-pdf":
             self._handle_paper_pdf(qs)
-        else:
+        elif path == "/api/questions/imported":
+            self._handle_imported_questions(qs)
+        elif path.startswith("/api/questions/image/"):
+            self._handle_question_image_serve(path[len("/api/questions/image/"):])
+        elif path.startswith("/api/"):
             self.send_error(404)
+        else:
+            self._serve_spa()
 
     def do_POST(self):
         path = urlparse(self.path).path
@@ -1545,6 +1564,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self._handle_mock_start()
         elif path == "/api/study/mock-submit":
             self._handle_mock_submit()
+        elif path == "/api/study/mark-learned":
+            self._handle_mark_learned()
         elif path == "/api/derive/grade-step":
             self._handle_derive_grade_step()
         elif path == "/api/derive/hint":
@@ -1563,6 +1584,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self._handle_learn_upload_pdf()
         elif path == "/api/settings":
             self._handle_settings_save()
+        elif path == "/api/worklog":
+            self._handle_worklog_log()
         elif path == "/api/review/mark":
             self._handle_review_mark()
         elif path.startswith("/api/learn/pdf/") and path.endswith("/page"):
@@ -1573,12 +1596,27 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             suffix = "/regenerate" if force else "/generate"
             topic_id = path[len("/api/learn/lesson/"):-len(suffix)]
             self._handle_lesson_generate(topic_id, force=force)
+        elif path.startswith("/api/learn/grounding/") and path.endswith("/index"):
+            topic_id = path[len("/api/learn/grounding/"):-len("/index")]
+            self._handle_grounding_index(topic_id)
+        elif path.startswith("/api/learn/grounding/") and path.endswith("/parse"):
+            topic_id = path[len("/api/learn/grounding/"):-len("/parse")]
+            self._handle_grounding_parse(topic_id)
+        elif path == "/api/questions/import":
+            self._handle_questions_import()
+        elif path == "/api/questions/check":
+            self._handle_question_check()
+        elif path.startswith("/api/questions/") and path.endswith("/image"):
+            qid = path[len("/api/questions/"):-len("/image")]
+            self._handle_question_image_upload(qid)
         else:
             self.send_error(404)
 
     def do_DELETE(self):
         path = urlparse(self.path).path
-        if path.startswith("/api/learn/pdf/"):
+        if path.startswith("/api/questions/"):
+            self._handle_delete_question(path[len("/api/questions/"):].strip("/"))
+        elif path.startswith("/api/learn/pdf/"):
             pdf_id = path.split("/")[-1]
             self._handle_learn_delete_pdf(pdf_id)
         else:
@@ -1933,7 +1971,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             with connect() as conn:
                 rows = conn.execute(
                     """
-                    SELECT t.id, t.code, t.title,
+                    SELECT t.id, t.code, t.title, t.learned,
                            COALESCE(m.score, 0.0) AS score,
                            m.last_reviewed
                     FROM topics t
@@ -1950,6 +1988,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     "title": r["title"],
                     "score": float(r["score"] or 0.0),
                     "reviewed": r["last_reviewed"] is not None,
+                    "learned": bool(r["learned"]),
                 }
                 for r in rows
             ]
@@ -2638,6 +2677,37 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
 
+    def _handle_mark_learned(self):
+        """Batch toggle the 'learned' (already-known → skip) flag for many topics.
+
+        Unlike single-topic /api/learn/toggle, this is used by the Study-tab picker
+        to mark a selection at once. The flag is separate from mastery.score: learned
+        topics are reported as mastered and dropped from auto-selection/recall, but
+        the earned score is untouched, so unmarking restores it."""
+        try:
+            data = self._read_json() or {}
+            raw = data.get("topic_ids") or []
+            learned = 1 if data.get("learned", True) else 0
+            ids: list[int] = []
+            for t in raw:
+                try:
+                    ids.append(int(t))
+                except (TypeError, ValueError):
+                    pass
+            if not ids:
+                self._send_json({"ok": False, "error": "No topic_ids"})
+                return
+            placeholders = ",".join("?" * len(ids))
+            with connect() as conn:
+                conn.execute(
+                    f"UPDATE topics SET learned = ? WHERE id IN ({placeholders})",
+                    (learned, *ids),
+                )
+                conn.commit()
+            self._send_json({"ok": True, "updated": len(ids), "learned": bool(learned)})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
     def _handle_learn_pdfs(self, qs: dict):
         """Get all PDFs for a subject."""
         try:
@@ -2894,6 +2964,34 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     )
                 conn.commit()
             self._send_json({"ok": True})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_worklog_get(self):
+        try:
+            with connect() as conn:
+                rows = conn.execute("SELECT day, seconds FROM study_time ORDER BY day").fetchall()
+            self._send_json({"ok": True, "days": {r["day"]: r["seconds"] for r in rows}})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_worklog_log(self):
+        try:
+            data = self._read_json() or {}
+            day = str(data.get("day") or "").strip()
+            seconds = int(data.get("seconds") or 0)
+            if not day or seconds <= 0:
+                self._send_json({"ok": False, "error": "day and positive seconds required"})
+                return
+            with connect() as conn:
+                conn.execute(
+                    "INSERT INTO study_time(day, seconds, updated_at) VALUES(?, ?, CURRENT_TIMESTAMP) "
+                    "ON CONFLICT(day) DO UPDATE SET seconds = seconds + excluded.seconds, updated_at = CURRENT_TIMESTAMP",
+                    (day, seconds),
+                )
+                row = conn.execute("SELECT seconds FROM study_time WHERE day = ?", (day,)).fetchone()
+                conn.commit()
+            self._send_json({"ok": True, "day": day, "seconds": row["seconds"] if row else seconds})
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
 
@@ -3347,11 +3445,14 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
                 rows = conn.execute(
                     """
                     SELECT f.id, f.topic_id, f.name, f.latex, f.vars_json,
-                           t.title AS topic_title
+                           t.title AS topic_title,
+                           pg.title AS group_title, pm.code AS module_code
                     FROM formulas f
                     JOIN topics t ON t.id = f.topic_id
+                    LEFT JOIN topics pg ON pg.id = t.parent_id
+                    LEFT JOIN topics pm ON pm.id = pg.parent_id
                     WHERE t.subject_id = ?
-                    ORDER BY t.code, f.id
+                    ORDER BY pm.code, t.code, f.id
                     """,
                     (subject_id,),
                 ).fetchall()
@@ -3365,11 +3466,330 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
                     "id": r["id"],
                     "topic_id": r["topic_id"],
                     "topic_title": r["topic_title"],
+                    "module": r["module_code"] or r["group_title"] or "Other",
                     "name": r["name"],
                     "latex": r["latex"],
                     "vars": vars_obj,
+                    "symbols": " ".join(vars_obj.keys()) if isinstance(vars_obj, dict) else "",
                 })
             self._send_json({"ok": True, "formulas": out})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    # ---------- SPA data endpoints (JSON for the React front end) ----------
+
+    def _resolve_subject_qs(self, qs: dict) -> int | None:
+        requested = qs.get("subject", [None])[0] or qs.get("subject_id", [None])[0]
+        try:
+            requested = int(requested) if requested else None
+        except ValueError:
+            requested = None
+        return self._resolve_subject_id(requested)
+
+    def _handle_dashboard_api(self, qs: dict):
+        """Overall mastery, stat strip, accuracy trend, module coverage, recent attempts."""
+        try:
+            subject_id = self._resolve_subject_qs(qs)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject"})
+                return
+            with connect() as conn:
+                stats = _get_subject_stats(conn, subject_id)
+                tree = _get_topic_tree(conn, subject_id)
+                recent_rows = _get_recent_attempts(conn, subject_id, 15)
+                papers = conn.execute(
+                    "SELECT COUNT(*) AS n FROM papers WHERE subject_id = ?", (subject_id,)
+                ).fetchone()["n"]
+                trend_rows = conn.execute(
+                    """
+                    SELECT a.marks_awarded, a.total_marks
+                    FROM attempts a JOIN questions q ON q.id = a.question_id
+                    WHERE q.subject_id = ? AND a.total_marks > 0
+                    ORDER BY a.answered_at ASC
+                    """,
+                    (subject_id,),
+                ).fetchall()
+
+            def leaves_of(node):
+                if not node.get("children"):
+                    return [node]
+                out = []
+                for c in node["children"]:
+                    out.extend(leaves_of(c))
+                return out
+
+            def leaf_dict(n):
+                refs = _parse_textbook_refs(n.get("content"))
+                return {
+                    "id": n["id"],
+                    "code": n.get("code"),
+                    "title": n["title"],
+                    "score": round(n.get("score", 0.0) or 0.0, 4),
+                    "mode": refs.get("mode") or "computational",
+                }
+
+            modules = []
+            for mod in tree:
+                groups, direct = [], []
+                for child in mod.get("children", []):
+                    if child.get("children"):
+                        groups.append({"title": child["title"], "leaves": [leaf_dict(l) for l in leaves_of(child)]})
+                    else:
+                        direct.append(leaf_dict(child))
+                if direct:
+                    groups.append({"title": "Topics", "leaves": direct})
+                modules.append({
+                    "id": mod["id"], "code": mod.get("code"), "title": mod["title"],
+                    "avg": round(_compute_group_avg(mod), 4), "groups": groups,
+                })
+
+            recent = []
+            for r in recent_rows:
+                total = r["total_marks"] or 0
+                marks = r["marks_awarded"] or 0
+                ratio = (marks / total) if total else 0
+                result = "CORRECT" if ratio >= 0.8 else "PARTIAL" if ratio > 0 else "INCORRECT"
+                topic = (r["topics"] or "").split(" | ")[0] if r["topics"] else "—"
+                src = r["source"] or ""
+                if r["qnum"]:
+                    src = (src + " " + str(r["qnum"])).strip()
+                recent.append({
+                    "result": result, "marks": marks, "total": total, "topic": topic,
+                    "source": src or "Generated", "time": _format_time(r["time_spent_seconds"]),
+                    "date": (r["answered_at"] or "")[:10], "question": r["question_text"] or "",
+                    "answer": r["user_answer"] or "", "feedback": r["feedback"] or "",
+                    "sm2": _sm2_label(r["sm2_grade"]) if r["sm2_grade"] is not None else "",
+                    "tags": [],
+                })
+
+            trend = []
+            if trend_rows:
+                cum_m = cum_t = 0
+                series = []
+                for tr in trend_rows:
+                    cum_m += tr["marks_awarded"] or 0
+                    cum_t += tr["total_marks"] or 0
+                    series.append(round(100 * cum_m / cum_t, 1) if cum_t else 0)
+                n = len(series)
+                if n <= 14:
+                    trend = series
+                else:
+                    step = n / 14.0
+                    trend = [series[min(int(i * step), n - 1)] for i in range(14)]
+
+            self._send_json({
+                "ok": True,
+                "overall_pct": round(stats["avg_mastery_pct"]),
+                "spec_points": stats["leaf_total"],
+                "attempted": stats["attempted"],
+                "questions_answered": stats["attempt_count"],
+                "accuracy": round(stats["accuracy"]),
+                "past_papers": papers,
+                "trend": trend,
+                "modules": modules,
+                "recent": recent,
+            })
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_notebook_api(self, qs: dict):
+        """Consolidation notes grouped by topic."""
+        try:
+            subject_id = self._resolve_subject_qs(qs)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject"})
+                return
+            from . import notebook_html
+            with connect() as conn:
+                entries = notebook_html.fetch_entries(conn, subject_id)
+            groups, order = {}, []
+            for e in entries:
+                code = e.get("first_topic_code") or "—"
+                title = e.get("first_topic_title") or "Other"
+                key = (code, title)
+                if key not in groups:
+                    groups[key] = {"code": code, "title": title, "notes": []}
+                    order.append(key)
+                misc = []
+                raw = e.get("misconceptions")
+                if raw:
+                    try:
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, list):
+                            misc = [str(m) for m in parsed]
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+                src = e.get("source") or ""
+                if e.get("qnum"):
+                    src = (src + " " + str(e["qnum"])).strip()
+                groups[key]["notes"].append({
+                    "marks": e.get("marks_awarded"), "total": e.get("total_marks"),
+                    "source": src, "date": (e.get("answered_at") or "")[:10],
+                    "question": (e.get("qtext") or "").strip(),
+                    "body": e.get("consolidation") or "", "misconceptions": misc,
+                })
+            self._send_json({"ok": True, "groups": [groups[k] for k in order]})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_roadmap_api(self, qs: dict):
+        """Module ribbons (weakest-first, with leaves), weakest topics, recall queue, practice counts."""
+        try:
+            from datetime import date, timedelta
+            subject_id = self._resolve_subject_qs(qs)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject"})
+                return
+            with connect() as conn:
+                module_rows = conn.execute(
+                    "SELECT id, code, title FROM topics WHERE subject_id = ? AND depth = 0 ORDER BY code",
+                    (subject_id,),
+                ).fetchall()
+                leaf_rows = conn.execute(
+                    """
+                    SELECT t.id, t.title, t.code, t.parent_id, t.learned,
+                           m.score AS score, m.next_review,
+                           pg.parent_id AS module_id
+                    FROM topics t
+                    LEFT JOIN mastery m ON m.topic_id = t.id
+                    LEFT JOIN topics pg ON pg.id = t.parent_id
+                    WHERE t.subject_id = ? AND t.depth = 2
+                    """,
+                    (subject_id,),
+                ).fetchall()
+
+            module_titles = {m["id"]: m["code"] + (" — " + m["title"].split(" — ")[-1] if " — " in m["title"] else "") for m in module_rows}
+            mod_stats = {m["id"]: {"id": m["id"], "code": m["code"], "name": module_titles[m["id"]],
+                                   "mastered": 0, "in_progress": 0, "not_started": 0, "total": 0,
+                                   "scores": [], "leaves": []} for m in module_rows}
+            for r in leaf_rows:
+                mid = r["module_id"]
+                if mid not in mod_stats:
+                    continue
+                learned = bool(r["learned"])
+                # Topics the user marked "already learned" count as fully mastered for
+                # planning, regardless of their (untouched) earned score.
+                s = 1.0 if learned else float(r["score"] or 0.0)
+                st = mod_stats[mid]
+                st["total"] += 1
+                st["scores"].append(s)
+                if s >= 0.7:
+                    st["mastered"] += 1
+                elif s > 0:
+                    st["in_progress"] += 1
+                else:
+                    st["not_started"] += 1
+                st["leaves"].append({"topic_id": r["id"], "title": r["title"], "code": r["code"], "score": round(s, 4), "learned": learned})
+
+            from .daily import UNIPHYS_MODULE_PRIORITY
+            credits_map = _uniphys_credits()
+
+            def _tier(code):
+                """Semantic importance band + curriculum weight from the priority map.
+                Foundational maths first, then core physics, then later/optional.
+                (DB codes are upper-case; the map keys are lower-case.)"""
+                prefix = code.split("-")[0].split("/")[0].lower()
+                w = UNIPHYS_MODULE_PRIORITY.get(prefix)
+                if w is None:
+                    return ("core", 1, 0.0)  # unknown subjects: neutral, weakest-first
+                if w >= 1.0:
+                    return ("foundational", 0, w)
+                if w >= 0.3:
+                    return ("core", 1, w)
+                return ("later", 2, w)
+
+            modules = []
+            for st in mod_stats.values():
+                avg = (sum(st["scores"]) / len(st["scores"])) if st["scores"] else 0.0
+                st["leaves"].sort(key=lambda l: l["score"])
+                tier, band, weight = _tier(st["code"])
+                modules.append({
+                    "id": st["id"], "code": st["code"], "name": st["name"],
+                    "mastered": st["mastered"], "in_progress": st["in_progress"],
+                    "not_started": st["not_started"], "total": st["total"],
+                    "mastery_pct": round(avg * 100, 1), "tier": tier,
+                    "credits": credits_map.get(st["code"]), "leaves": st["leaves"],
+                    "_band": band, "_w": weight,
+                })
+            # Foundational maths pinned on top; weakest-first within each band.
+            modules.sort(key=lambda m: (m["_band"], m["mastery_pct"], -m["_w"]))
+            for m in modules:
+                del m["_band"], m["_w"]
+
+            weakest = [
+                {"topic_id": r["id"], "title": r["title"], "mastery_pct": round((r["score"] or 0) * 100, 1),
+                 "module": module_titles.get(r["module_id"], "")}
+                for r in sorted([r for r in leaf_rows if (r["score"] or 0) > 0 and not r["learned"]], key=lambda r: r["score"] or 0)[:5]
+            ]
+
+            today = date.today()
+            in_seven = today + timedelta(days=7)
+            review_groups = {"overdue": [], "today": [], "this_week": []}
+            for r in leaf_rows:
+                nr = r["next_review"]
+                if not nr or r["learned"]:
+                    continue
+                try:
+                    nr_date = date.fromisoformat((nr or "").split("T")[0])
+                except ValueError:
+                    continue
+                item = {"topic_id": r["id"], "title": r["title"], "next_review": nr_date.isoformat()}
+                if nr_date < today:
+                    review_groups["overdue"].append(item)
+                elif nr_date == today:
+                    review_groups["today"].append(item)
+                elif nr_date <= in_seven:
+                    review_groups["this_week"].append(item)
+            for k in review_groups:
+                review_groups[k].sort(key=lambda x: x["next_review"])
+
+            from . import practice as _practice
+            practice_counts = _practice.counts_by_kind(subject_id)
+            self._send_json({"ok": True, "modules": modules, "weakest": weakest,
+                             "review_groups": review_groups, "practice_counts": practice_counts})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_review_api(self, qs: dict):
+        """Topic recall queue (overdue/today/this-week) + due practice items."""
+        try:
+            from datetime import date, timedelta
+            subject_id = self._resolve_subject_qs(qs)
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject"})
+                return
+            with connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT t.id AS topic_id, t.title, m.next_review, m.ease, m.interval_days
+                    FROM mastery m JOIN topics t ON t.id = m.topic_id
+                    WHERE t.subject_id = ? AND m.next_review IS NOT NULL AND t.learned = 0
+                    """,
+                    (subject_id,),
+                ).fetchall()
+            today = date.today()
+            in_seven = today + timedelta(days=7)
+            due = {"overdue": [], "today": [], "this_week": []}
+            for r in rows:
+                try:
+                    nr = date.fromisoformat((r["next_review"] or "").split("T")[0])
+                except ValueError:
+                    continue
+                item = {"topic_id": r["topic_id"], "title": r["title"], "next_review": nr.isoformat(),
+                        "ease": r["ease"] or 2.5, "interval_days": r["interval_days"] or 0}
+                if nr < today:
+                    due["overdue"].append(item)
+                elif nr == today:
+                    due["today"].append(item)
+                elif nr <= in_seven:
+                    due["this_week"].append(item)
+            for k in due:
+                due[k].sort(key=lambda x: x["next_review"])
+            from . import practice as _practice
+            practice_due = _practice.due_items(subject_id, limit=40)
+            for it in practice_due:
+                it.pop("payload_json", None)
+            self._send_json({"ok": True, "due": due, "practice_due": practice_due})
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
 
@@ -3554,9 +3974,53 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
             except Exception:
                 pass
             model = data.get("model") if isinstance(data, dict) else None
+            grounded = bool(data.get("grounded")) if isinstance(data, dict) else False
             from . import lesson_gen
-            lesson = lesson_gen.generate_lesson(tid, model=model, force=force)
+            lesson = lesson_gen.generate_lesson(tid, model=model, force=force, grounded=grounded)
             self._send_json({"ok": True, "lesson": lesson})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    # ---- Grounding: ground lessons in the user's own parsed textbook PDFs ----
+    def _handle_grounding_status(self, topic_id: str):
+        """Read-only: suggested page ranges, books needing a contents-index, parsed state."""
+        try:
+            from . import grounding, llamaparse
+            grounding.register_library()  # idempotent; surfaces any root-only books
+            st = grounding.topic_grounding_status(int(topic_id))
+            self._send_json({"ok": True, "configured": llamaparse.is_configured(), **st})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_grounding_index(self, topic_id: str):
+        """Build a book's chapter→page index once (parses ~18 front-matter pages)."""
+        try:
+            from . import grounding, llamaparse
+            data = self._read_json() or {}
+            pdf_id = int(data.get("pdf_id"))
+            toc = grounding.build_toc(pdf_id)
+            st = grounding.topic_grounding_status(int(topic_id))
+            self._send_json({"ok": True, "configured": llamaparse.is_configured(),
+                             "chapters": len(toc.get("chapters", [])), **st})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_grounding_parse(self, topic_id: str):
+        """Parse a confirmed 0-indexed inclusive page range (agentic) and cache it."""
+        try:
+            from . import grounding, llamaparse
+            data = self._read_json() or {}
+            pdf_id = int(data.get("pdf_id"))
+            start, end = int(data.get("start")), int(data.get("end"))
+            if end < start:
+                start, end = end, start
+            # Guard rail against a surprise credit spend from a huge confirmed range.
+            MAX_PAGES = 30
+            pages = list(range(start, min(end, start + MAX_PAGES - 1) + 1))
+            llamaparse.ensure_pages_parsed(pdf_id, pages)
+            st = grounding.topic_grounding_status(int(topic_id))
+            self._send_json({"ok": True, "configured": llamaparse.is_configured(),
+                             "parsed_pages": len(pages), **st})
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
 
@@ -3779,6 +4243,261 @@ p.lead {{ color:#71717a; font-size:13px; margin-bottom:24px; }}
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
 
+    # ---- Imported questions (user-supplied, token-free) ----------------------
+    # The user formats questions in their own ChatGPT/Claude session (see the
+    # Import tab's copy-prompt) and pastes the resulting JSON here. Nothing in
+    # this group calls an LLM: storage is a plain INSERT, checking is SymPy.
+
+    _IMAGE_TYPES = {
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
+    }
+
+    def _handle_questions_import(self):
+        """Insert one or more user-imported questions (source='imported').
+
+        Mirrors the generated-question INSERT in daily.py, minus the LLM. Accepts
+        either a single question object or an array under `questions`."""
+        try:
+            data = self._read_json() or {}
+            subject_id = self._resolve_subject_id(data.get("subject_id"))
+            if subject_id is None:
+                self._send_json({"ok": False, "error": "No subject configured"})
+                return
+            items = data.get("questions")
+            if isinstance(items, dict):
+                items = [items]
+            if not isinstance(items, list) or not items:
+                self._send_json({"ok": False, "error": "No questions provided"})
+                return
+            ids = []
+            with connect() as conn:
+                for raw in items:
+                    if not isinstance(raw, dict):
+                        continue
+                    text = (raw.get("text") or "").strip()
+                    if not text:
+                        continue
+                    try:
+                        marks = int(raw.get("marks") or 0)
+                    except (TypeError, ValueError):
+                        marks = 0
+                    marks = max(0, marks)
+                    markscheme = (raw.get("markscheme") or "").strip() or None
+                    answer_expr = (raw.get("answer_expr") or "").strip() or None
+                    scenario = (raw.get("topic") or "").strip() or None
+                    cur = conn.execute(
+                        "INSERT INTO questions(subject_id, source, text, marks, markscheme, "
+                        "figure, scenario, mode, misconceptions, answer_expr) "
+                        "VALUES(?, 'imported', ?, ?, ?, NULL, ?, NULL, NULL, ?) RETURNING id",
+                        (subject_id, text, marks, markscheme, scenario, answer_expr),
+                    )
+                    ids.append(cur.fetchone()["id"])
+                conn.commit()
+            if not ids:
+                self._send_json({"ok": False, "error": "No valid questions found (each needs text)"})
+                return
+            self._send_json({"ok": True, "ids": ids})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_imported_questions(self, qs: dict):
+        """List the user's imported questions for the current subject."""
+        try:
+            subject_id = self._resolve_subject_id((qs.get("subject_id") or [None])[0])
+            if subject_id is None:
+                self._send_json({"ok": True, "questions": []})
+                return
+            with connect() as conn:
+                rows = conn.execute(
+                    "SELECT id, text, marks, markscheme, figure, scenario, answer_expr, created_at "
+                    "FROM questions WHERE source='imported' AND subject_id=? ORDER BY id DESC",
+                    (subject_id,),
+                ).fetchall()
+            out = []
+            for r in rows:
+                fig = json.loads(r["figure"]) if r["figure"] else None
+                out.append({
+                    "id": r["id"],
+                    "text": r["text"],
+                    "marks": r["marks"],
+                    "markscheme": r["markscheme"] or "",
+                    "topic": r["scenario"] or "",
+                    "has_answer": bool(r["answer_expr"]),
+                    "has_image": bool(isinstance(fig, dict) and fig.get("img")),
+                    "figure": fig,
+                    "created_at": r["created_at"],
+                })
+            self._send_json({"ok": True, "questions": out})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_question_check(self):
+        """Token-free SymPy equivalence check of a typed final answer.
+
+        Reuses symbolic.equivalent (the same checker grade.py feeds the LLM as a
+        hint). Returns correct / incorrect / unknown (couldn't parse) — no LLM."""
+        try:
+            data = self._read_json() or {}
+            qid = data.get("question_id")
+            final_answer = (data.get("final_answer") or "").strip()
+            with connect() as conn:
+                row = conn.execute(
+                    "SELECT answer_expr FROM questions WHERE id=? AND source='imported'",
+                    (qid,),
+                ).fetchone()
+            if not row:
+                self._send_json({"ok": False, "error": "Question not found"})
+                return
+            answer_expr = (row["answer_expr"] or "").strip()
+            if not answer_expr:
+                self._send_json({"ok": True, "result": "no_answer"})
+                return
+            if not final_answer:
+                self._send_json({"ok": True, "result": "unknown", "answer_expr": answer_expr})
+                return
+            from . import symbolic
+            verdict = symbolic.equivalent(final_answer, answer_expr)
+            result = "correct" if verdict is True else "incorrect" if verdict is False else "unknown"
+            self._send_json({"ok": True, "result": result, "answer_expr": answer_expr})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_question_image_upload(self, qid: str):
+        """Attach an uploaded diagram image to an imported question. The file is
+        stored on disk and the row's `figure` JSON is set to {"img": <serve-url>}."""
+        try:
+            try:
+                qid = int(qid)
+            except (TypeError, ValueError):
+                self._send_json({"ok": False, "error": "Bad question id"})
+                return
+            content_type = self.headers.get("Content-Type", "")
+            if "multipart/form-data" not in content_type:
+                self._send_json({"ok": False, "error": "Expected multipart/form-data"})
+                return
+            content_length = int(self.headers.get("Content-Length", 0))
+            if content_length > MAX_UPLOAD_BYTES:
+                self._send_json({"ok": False, "error": f"Upload too large (max {MAX_UPLOAD_BYTES // (1024 * 1024)} MB)"})
+                return
+            with connect() as conn:
+                row = conn.execute(
+                    "SELECT id FROM questions WHERE id=? AND source='imported'", (qid,),
+                ).fetchone()
+            if not row:
+                self._send_json({"ok": False, "error": "Question not found"})
+                return
+
+            body = self.rfile.read(content_length)
+            boundary = None
+            for part in content_type.split(";"):
+                part = part.strip()
+                if part.startswith("boundary="):
+                    boundary = part[9:].strip('"')
+                    break
+            if not boundary:
+                self._send_json({"ok": False, "error": "No boundary in content-type"})
+                return
+
+            # Parse multipart manually (cgi removed in 3.13), mirroring upload-pdf.
+            saved_path = None
+            for part in body.split(f"--{boundary}".encode())[1:]:
+                if part.strip() == b"--" or not part.strip():
+                    continue
+                if b"\r\n\r\n" not in part:
+                    continue
+                headers_bytes, content = part.split(b"\r\n\r\n", 1)
+                headers_str = headers_bytes.decode("utf-8", errors="ignore")
+                field_name = filename = None
+                for line in headers_str.split("\r\n"):
+                    if line.lower().startswith("content-disposition:"):
+                        for param in line.split(";"):
+                            param = param.strip()
+                            if param.startswith("name="):
+                                field_name = param[5:].strip('"')
+                            elif param.startswith("filename="):
+                                filename = param[9:].strip('"')
+                if content.endswith(b"\r\n"):
+                    content = content[:-2]
+                if field_name == "file" and filename:
+                    ext = Path(filename).suffix.lower()
+                    if ext not in self._IMAGE_TYPES:
+                        self._send_json({"ok": False, "error": "Unsupported image type"})
+                        return
+                    img_dir = config.DATA_DIR / "question_images"
+                    img_dir.mkdir(parents=True, exist_ok=True)
+                    saved_path = img_dir / f"{qid}{ext}"
+                    # Drop any prior image (possibly a different extension).
+                    for old in img_dir.glob(f"{qid}.*"):
+                        if old != saved_path:
+                            old.unlink(missing_ok=True)
+                    with open(saved_path, "wb") as f:
+                        f.write(content)
+                    break
+            if not saved_path:
+                self._send_json({"ok": False, "error": "No image file in upload"})
+                return
+            url = f"/api/questions/image/{qid}"
+            with connect() as conn:
+                conn.execute("UPDATE questions SET figure=? WHERE id=?",
+                             (json.dumps({"img": url}), qid))
+                conn.commit()
+            self._send_json({"ok": True, "img": url})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_question_image_serve(self, qid: str):
+        """Serve a stored diagram image (looked up by question id)."""
+        try:
+            qid = int(qid)
+            img_dir = config.DATA_DIR / "question_images"
+            match = next(iter(sorted(img_dir.glob(f"{qid}.*"))), None) if img_dir.exists() else None
+            if not match or not match.exists():
+                self.send_error(404, "Image not found")
+                return
+            ctype = self._IMAGE_TYPES.get(match.suffix.lower(), "application/octet-stream")
+            content = match.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(content)
+        except (ConnectionResetError, BrokenPipeError):
+            return
+        except Exception as e:
+            try:
+                self.send_error(500, str(e))
+            except (ConnectionResetError, BrokenPipeError):
+                return
+
+    def _handle_delete_question(self, qid: str):
+        """Delete a user-imported question and its diagram image. Guarded to
+        source='imported' so generated / past-paper rows can't be removed here."""
+        try:
+            try:
+                qid = int(qid)
+            except (TypeError, ValueError):
+                self._send_json({"ok": False, "error": "Bad question id"})
+                return
+            with connect() as conn:
+                row = conn.execute(
+                    "SELECT id FROM questions WHERE id=? AND source='imported'", (qid,),
+                ).fetchone()
+                if not row:
+                    self._send_json({"ok": False, "error": "Question not found"})
+                    return
+                conn.execute("DELETE FROM question_topics WHERE question_id=?", (qid,))
+                conn.execute("DELETE FROM questions WHERE id=?", (qid,))
+                conn.commit()
+            img_dir = config.DATA_DIR / "question_images"
+            if img_dir.exists():
+                for p in img_dir.glob(f"{qid}.*"):
+                    p.unlink(missing_ok=True)
+            self._send_json({"ok": True})
+        except Exception as e:
+            self._send_json({"ok": False, "error": str(e)})
+
     def log_message(self, format, *args):
         pass
 
@@ -3787,6 +4506,10 @@ def start_server(port: int = PORT):
     # init_db is idempotent (CREATE TABLE IF NOT EXISTS) and runs migrate() at the end,
     # so new tables/columns land for existing databases on dashboard launch.
     init_db()
+    bundle = config.ROOT / "static" / "app.js"
+    if not bundle.exists():
+        print("\n⚠  Front-end bundle missing (static/app.js).")
+        print("   Build it once with:  npm install && npm run build\n")
     server = ThreadingHTTPServer(("127.0.0.1", port), DashboardHandler)
     server.daemon_threads = True
     print(f"UniPhys Dashboard running at http://localhost:{port}")

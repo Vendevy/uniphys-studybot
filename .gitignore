@@ -1,4 +1,5 @@
 .env
+llmaparse key
 data/*.db
 data/*.db-journal
 __pycache__/
@@ -27,3 +28,16 @@ data/*.log
 questions_repaired.csv
 Learn — UniPhys.html
 Learn — UniPhys_files/
+# User-uploaded diagram images for imported questions (runtime data, keyed by qid).
+data/question_images/
+
+# Node / front-end build
+node_modules/
+# Built SPA bundle (produced by `npm run build`; rebuild locally).
+static/app.js
+static/app.js.map
+
+# Design-handoff prototype the SPA was built from (reference only; the
+# maintained UI lives in web/ + static/). The .zip is an archived copy.
+claude handoff/
+Physics Bot.zip
